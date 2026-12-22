@@ -2166,6 +2166,42 @@ bool buildRainViewerFrame(const RainViewerFrame &frame, uint8_t *target,
 // obnovu se stejným pohledem obstarává refreshRainViewerAnimation, která
 // stáhne jen nové snímky; sem přejde, když na držené snímky navázat nejde,
 // a předá už stažený index (indexFetched).
+// Kolik snímků RainVieweru se naposled vešlo do PSRAM; víc jich obnova nechce.
+size_t rainViewerFittedCount = RAIN_VIEWER_MAX_FRAMES;
+// Tolik PSRAM musí po alokaci snímků zbýt pro TLS, dlaždice a ostatní zdroje.
+constexpr size_t RAIN_VIEWER_PSRAM_RESERVE = 200 * 1024;
+// Na 7" má snímek 190 kB. Rezerva sama nestačí: radar otevřený hned po startu
+// vidí paměť, kterou si ostatní zdroje teprve vezmou, a šest snímků jim
+// nechalo 4 kB (předpověď, historie a škola se pak nestáhly).
+constexpr size_t RAIN_VIEWER_FRAME_LIMIT =
+    LAYERED_VIEW ? 2 : RAIN_VIEWER_MAX_FRAMES;
+
+// Nechá v seznamu nejnovějších count snímků (řadí se od nejstaršího).
+void rainViewerKeepNewest(RainViewerIndex &index, size_t count) {
+  if (count >= index.frameCount) return;
+  memmove(index.frames, index.frames + (index.frameCount - count),
+          count * sizeof(index.frames[0]));
+  index.frameCount = count;
+}
+
+// Alokuje snímky předem a vrátí, kolik se jich vešlo. Dřív načítání na 7"
+// skončilo chybou uprostřed a zůstaly jen nejstarší snímky.
+size_t fitPreparedFrames(size_t wanted) {
+  size_t fitted = 0;
+  while (fitted < wanted && fitted < MAX_ANIMATION_FRAME_COUNT) {
+    const bool held = preparedFrames[fitted] != nullptr;
+    if (!ensurePreparedFrame(fitted)) break;
+    if (!held && fitted > 0 &&
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < RAIN_VIEWER_PSRAM_RESERVE) {
+      heap_caps_free(preparedFrames[fitted]);
+      preparedFrames[fitted] = nullptr;
+      break;
+    }
+    ++fitted;
+  }
+  return fitted;
+}
+
 bool loadRainViewerAnimation(float latitude, float longitude,
                              uint16_t radiusKm, uint8_t wantedFrameCount,
                              uint8_t mapOpacityValue, uint32_t revision,
@@ -2197,6 +2233,10 @@ bool loadRainViewerAnimation(float latitude, float longitude,
       !rainViewerFetchIndex(wantedFrameCount, index, revision)) {
     return giveUp("Seznam RainVieweru se nepodarilo nacist");
   }
+  rainViewerFittedCount = fitPreparedFrames(
+      min(static_cast<size_t>(index.frameCount), RAIN_VIEWER_FRAME_LIMIT));
+  if (rainViewerFittedCount == 0) return giveUp("Nedostatek pameti pro radar");
+  rainViewerKeepNewest(index, rainViewerFittedCount);
   const size_t frameCount = index.frameCount;
 
   rainViewerSetView(latitude, longitude, radiusKm);
@@ -2510,6 +2550,7 @@ bool refreshRainViewerAnimation(float latitude, float longitude,
     setStatus(false, "Seznam RainVieweru se nepodarilo nacist");
     return false;
   }
+  rainViewerKeepNewest(index, rainViewerFittedCount);
 
   const RainViewerRefreshPlan plan = planRainViewerRefresh(
       latitude, longitude, radiusKm, mapOpacityValue, revision);
