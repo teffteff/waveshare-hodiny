@@ -2887,6 +2887,35 @@ bool loadServerAnimation(float latitude, float longitude, uint16_t radiusKm,
   portEXIT_CRITICAL(&stateMux);
   if (!requestMatches(revision)) return false;
   if (status == HTTP_CODE_NOT_MODIFIED && serverFramesActive) {
+    // Po návratu na radar nebo změně pohledu tam a zpět je na displeji holá
+    // mapa a ready je false. Snímky v paměti ale platí dál: bez jejich
+    // vrácení by radar zůstal bez srážek a ptal se serveru pořád dokola.
+    const unsigned long now = millis();
+    portENTER_CRITICAL(&stateMux);
+    if (!active || revision != requestRevision) {
+      portEXIT_CRITICAL(&stateMux);
+      return false;
+    }
+    const bool restore = !ready && serverBundle.count > 0;
+    if (restore) {
+      for (size_t index = 0; index < serverBundle.count; ++index) {
+        preparedFrameReady[index] = true;
+        preparedFrameRevisions[index] = revision;
+      }
+      preparationInProgress = false;
+      fullPreparationInProgress = false;
+      ready = true;
+      activeRadiusKm = radiusKm;
+      animationPause = true;
+      animationPauseStartedAt = now;
+      lastAnimationStepAt = now;
+      ++generation;
+    }
+    const size_t newest = serverBundle.count - 1;
+    const bool shouldDisplay = restore && visible;
+    portEXIT_CRITICAL(&stateMux);
+    serverFailed = false;
+    if (shouldDisplay) showPreparedFrame(newest, now);
     setStatus(false, "");
     return true;
   }
