@@ -4425,6 +4425,12 @@ bool fetchHomeAssistantStates(const ClockConfig &config, ClockValues &values,
 // Průběh hodnot za 24 h z historie Home Assistantu, aby dlaždice 7" měly
 // graf hned po startu, ne až za den. Jedna entita na dotaz; odpověď (u čidla
 // měnícího se každou minutu desítky kB) se čte po kouscích (HaHistoryBuckets).
+// Bit = hodnota, která průběh ještě nemá. Čte se jen ta, takže další pokus
+// dožene, co minule nevyšlo (obsazená síť po startu, výpadek HA).
+static_assert(CLOCK_VALUE_SLOT_COUNT <= 32, "historyMissing má 32 bitů");
+constexpr uint32_t HISTORY_ALL_MISSING = 0xFFFFFFFFUL;
+uint32_t historyMissing = HISTORY_ALL_MISSING;
+
 void streamHomeAssistantHistory(NetworkClient &client, const ClockConfig &config) {
   constexpr size_t POINTS = 96;
   constexpr int64_t STEP = 15 * 60;
@@ -4447,7 +4453,12 @@ void streamHomeAssistantHistory(NetworkClient &client, const ClockConfig &config
   const int64_t midnight = static_cast<int64_t>(mktime(&local));
   for (size_t slotIndex = 0; slotIndex < CLOCK_VALUE_SLOT_COUNT; ++slotIndex) {
     const ClockValueSlotConfig &slot = clockConfigValueSlot(config, slotIndex);
-    if (!slot.enabled || slot.entityId[0] == '\0') continue;
+    const uint32_t bit = 1UL << slotIndex;
+    if ((historyMissing & bit) == 0) continue;
+    if (!slot.enabled || slot.entityId[0] == '\0') {
+      historyMissing &= ~bit;
+      continue;
+    }
     NetworkOperationGuard networkGuard(HOME_ASSISTANT_RESPONSE_TIMEOUT_MS);
     if (!networkGuard) return;
     const String url = String(config.homeAssistantUrl) + "/api/history/period/" +
@@ -4464,6 +4475,8 @@ void streamHomeAssistantHistory(NetworkClient &client, const ClockConfig &config
       http.end();
       continue;
     }
+    const int expected = http.getSize();
+    int received = 0;
     HaHistoryBuckets parser(start, STEP, POINTS);
     parser.setRangeFrom(midnight);
     NetworkClient *stream = http.getStreamPtr();
@@ -4487,11 +4500,14 @@ void streamHomeAssistantHistory(NetworkClient &client, const ClockConfig &config
       const int read = stream->readBytes(chunk, std::min<int>(available, sizeof(chunk)));
       if (read <= 0) break;
       parser.feed(chunk, static_cast<size_t>(read));
+      received += read;
       lastDataAt = millis();
     }
     http.end();
     // Useknutá historie by vypadala jako celá, jen kratší.
-    if (expired) continue;
+    if (expired || received == 0 || (expected > 0 && received < expected)) continue;
+    // Prázdná historie je taky odpověď: entita za 24 h nic neposlala.
+    historyMissing &= ~bit;
     const size_t records = parser.finish(buckets);
     if (records > 0)
       clockDashboardLcd7StageHistory(slotIndex, buckets, parser.rangeLow(),
@@ -4503,6 +4519,9 @@ void streamHomeAssistantHistory(NetworkClient &client, const ClockConfig &config
 }
 
 void fetchHomeAssistantHistory(const ClockConfig &config) {
+  // Vyšší bity než počet hodnot nikomu nepatří.
+  for (size_t bit = CLOCK_VALUE_SLOT_COUNT; bit < 32; ++bit)
+    historyMissing &= ~(1UL << bit);
   if (config.homeAssistantUrl[0] == '\0' || config.homeAssistantToken[0] == '\0')
     return;
   if (String(config.homeAssistantUrl).startsWith("https://")) {
@@ -5116,13 +5135,21 @@ void homeAssistantTask(void *) {
       continue;
     }
 #if HODINY_BOARD_LCD7
-    // Jednou po startu, až HA poprvé odpoví a je známý čas (a na USB
-    // HISTORYRELOAD).
-    static bool historyLoaded = false;
-    if ((!historyLoaded || historyReloadRequested) &&
-        time(nullptr) >= VALID_TIME_THRESHOLD) {
-      historyLoaded = true;
+    // Po startu, až HA poprvé odpoví a je známý čas (a na USB
+    // HISTORYRELOAD). Hned po startu stahuje všechno najednou a zámek sítě
+    // se nemusí uvolnit včas: jediný pokus pak nechal dlaždice bez grafů až
+    // do dalšího restartu. Co chybí, se proto zkouší znovu po každém čtení
+    // HA; strop je kvůli entitě, jejíž historii HA nikdy nevydá.
+    static uint8_t historyAttempts = 0;
+    constexpr uint8_t HISTORY_MAX_ATTEMPTS = 30;
+    if (historyReloadRequested) {
       historyReloadRequested = false;
+      historyMissing = HISTORY_ALL_MISSING;
+      historyAttempts = 0;
+    }
+    if (historyMissing != 0 && historyAttempts < HISTORY_MAX_ATTEMPTS &&
+        time(nullptr) >= VALID_TIME_THRESHOLD) {
+      ++historyAttempts;
       fetchHomeAssistantHistory(config);
     }
 #endif
