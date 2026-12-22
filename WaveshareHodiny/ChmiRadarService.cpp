@@ -195,6 +195,9 @@ unsigned long animationPauseStartedAt = 0;
 unsigned long lastProgressiveFrameShownAt = 0;
 char frameTime[6] = "";
 char statusMessage[64] = "Čekám na otevření radaru";
+// "Stáhni hned" je tady millis(), ne nula: static_cast<long>(now - 0) >= 0
+// přestane platit, jakmile millis() přeteče přes 2^31 (25. až 50. den běhu),
+// a radar by po návratu s hotovými snímky v paměti ukazoval staré.
 unsigned long nextAttemptAt = 0;
 uint8_t consecutiveFailures = 0;
 unsigned long lastSuccessfulRefreshAt = 0;
@@ -3048,7 +3051,7 @@ void radarTask(void *) {
           latitude, longitude, radiusKm, wantedFrameCount, mapOpacityValue,
           revision);
       const unsigned long scheduledNextAttemptAt =
-          success ? millis() + millisecondsUntilNextRefreshSlot() : 0;
+          millis() + (success ? millisecondsUntilNextRefreshSlot() : 0);
       portENTER_CRITICAL(&stateMux);
       if (revision == requestRevision) {
         rebuildFromCacheRequested = false;
@@ -3058,7 +3061,7 @@ void radarTask(void *) {
           nextAttemptAt = scheduledNextAttemptAt;
         } else {
           reloadRequested = true;
-          nextAttemptAt = 0;
+          nextAttemptAt = millis();
         }
       }
       portEXIT_CRITICAL(&stateMux);
@@ -3126,7 +3129,7 @@ void radarTask(void *) {
               ? FIRST_RETRY_MS << (consecutiveFailures - 1)
               : RETRY_INTERVAL_MS;
       nextAttemptAt = requestChanged
-                          ? 0
+                          ? millis()
                           : millis() + (success ? millisecondsUntilNextRefreshSlot()
                                                 : retryMs);
       if (success && !requestChanged) lastSuccessfulRefreshAt = millis();
@@ -3317,7 +3320,7 @@ void chmiRadarServiceSetActive(bool requestedVisible, bool backgroundRefresh,
     rebuildFromCacheRequested = projectionChanged && !frameCountChanged &&
                                 completePngCache;
     reloadRequested = !rebuildFromCacheRequested;
-    nextAttemptAt = 0;
+    nextAttemptAt = millis();
   } else if (requestedEnabled && !wasEnabled) {
     if (completePreparedCache) {
       for (size_t index = 0; index < animationFrameCount; ++index)
@@ -3327,14 +3330,14 @@ void chmiRadarServiceSetActive(bool requestedVisible, bool backgroundRefresh,
       showBaseMapRequested = false;
       rebuildFromCacheRequested = false;
       reloadRequested = false;
-      if (!freshCache) nextAttemptAt = 0;
+      if (!freshCache) nextAttemptAt = millis();
     } else {
       ++requestRevision;
       showBaseMapRequested = requestedVisible;
       restartAnimationRequested = false;
       rebuildFromCacheRequested = completePngCache;
       reloadRequested = !completePngCache;
-      nextAttemptAt = 0;
+      nextAttemptAt = millis();
     }
 
   } else if (requestedEnabled && requestedVisible && !wasVisible) {
