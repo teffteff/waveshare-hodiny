@@ -275,6 +275,27 @@ void clockDashboardSetTrafficSnapshot(const TrafficSnapshot &snapshot);
 bool clockDashboardSwipeTraffic(int8_t direction);
 bool clockDashboardTrafficMapPage();
 
+// --- Rodokmen ----------------------------------------------------------------
+bool clockDashboardFamilyNewsVisible();
+void clockDashboardSetFamilyNewsVisible(bool visible);
+void clockDashboardSetFamilyNewsAvailable(bool available);
+void clockDashboardSetFamilyNewsVisibilityCallback(RssVisibilityCallback visibility);
+struct FamilyNewsData;
+// Převezme novinky vybraných stromů; když žádná není čerstvá, dá před ně
+// dnešní výročí.
+void clockDashboardSetFamilyNews(const FamilyNewsData &data, uint8_t treeMask);
+// Bez dat: hláška místo seznamu (prázdná = načítá se).
+void clockDashboardSetFamilyNewsMessage(const char *message);
+bool clockDashboardFamilyNewsHasRows();
+// Obrazovka se otevřela sama: ukáže tlačítko OK.
+void clockDashboardSetFamilyNewsHeld(bool held);
+// Trefilo klepnutí tlačítko OK?
+bool clockDashboardFamilyNewsOkTap(int16_t x, int16_t y);
+bool clockDashboardSwipeFamilyNews(int8_t direction);
+// Rozečtená novinka na kulatém drží obrazovku proti střídání.
+bool clockDashboardFamilyNewsDetailOpen();
+void clockDashboardMaintainFamilyNews();
+
 // --- Ovládání ----------------------------------------------------------------
 bool clockDashboardControlsVisible();
 void clockDashboardSetControlsVisible(bool visible);

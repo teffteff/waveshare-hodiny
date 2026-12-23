@@ -41,6 +41,7 @@ const char *clockScreenName(uint8_t screen) {
     case CLOCK_SCREEN_SATELLITES: return "satellites";
     case CLOCK_SCREEN_TRAFFIC: return "traffic";
     case CLOCK_SCREEN_CONTROLS: return "controls";
+    case CLOCK_SCREEN_FAMILY_NEWS: return "family";
     default: return "clock";
   }
 }

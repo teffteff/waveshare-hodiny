@@ -21,7 +21,7 @@ bool created = false;
 
 enum class HomeMode : uint8_t { None, Digital, Analog, Values, Forecast, Radar,
                                Agenda, Rss, School, Planes,
-                               RoundLeft, Traffic, Controls, Retro };
+                               RoundLeft, Traffic, Controls, Family, Retro };
 HomeMode shownMode = HomeMode::None;
 
 constexpr int SIDE_X = 480;
@@ -2450,6 +2450,9 @@ void syncAgenda(const Palette &p) {
 // titulek.
 // Kulatý detail přes celou stránku tu není potřeba - texty bere z jeho
 // zásoby rssDetailTexts.
+//
+// Tentýž vzhled má Rodokmen: RssView je tu proto dvakrát a obsah dostává
+// jako RssSource.
 
 constexpr int RSS_LIST_W = 340;
 // Seznam ukazuje šest zpráv; další jsou pod nimi (svislé tažení po seznamu).
@@ -2467,6 +2470,31 @@ constexpr int RSS_FOOTER_LINE_Y = SCREEN_HEIGHT - 42;
 const lv_color_t RSS_SELECTED = LV_COLOR_MAKE(14, 26, 31);
 const lv_color_t RSS_SELECTED_NIGHT = LV_COLOR_MAKE(28, 6, 5);
 const lv_color_t RSS_ROW_LINE = LV_COLOR_MAKE(26, 26, 26);
+
+// Tlačítko OK (jen Rodokmen, když se otevřel sám) a čára patičky nad ním.
+constexpr int RSS_OK_W = 160;
+constexpr int RSS_OK_H = 54;
+constexpr int RSS_OK_X = SCREEN_WIDTH - 28 - RSS_OK_W;
+constexpr int RSS_OK_Y = SCREEN_HEIGHT - 12 - RSS_OK_H;
+constexpr int RSS_FOOTER_LINE_OK_Y = RSS_OK_Y - 12;
+
+struct RssEntry {
+  char time[64];
+  const char *title;
+  const char *summary;
+  bool bright;  // čas v seznamu barevně (u Rodokmenu jen čerstvé)
+};
+
+struct RssSource {
+  uint8_t count;
+  uint32_t revision;
+  const char *status;
+  const char *emptySummary;
+  bool haveUpdated;
+  char updated[64];
+  bool okShown;
+  void (*entry)(uint8_t index, RssEntry &entry);
+};
 
 struct RssRow {
   lv_obj_t *box;
@@ -2488,14 +2516,17 @@ struct RssView {
   lv_obj_t *footerLine;
   lv_obj_t *updated;
   lv_obj_t *position;
+  lv_obj_t *ok;
+  lv_obj_t *okLabel;
   uint8_t selected;
+  bool drawnOk;
   uint32_t drawnRevision;
   uint8_t drawnSelected;
   uint8_t drawnScrollTop;
   bool drawnNight;
   bool drawnEnglish;
   int64_t drawnMinute;
-} rss;
+} rss, family;
 
 uint8_t rssCount() {
   return rssDetailTexts != nullptr ? rssVisibleItemCount : 0;
@@ -2507,8 +2538,7 @@ lv_coord_t rssRowHeight(uint8_t count) {
 }
 
 
-void createRss(lv_obj_t *screen) {
-  RssView &v = rss;
+void createRss(lv_obj_t *screen, RssView &v) {
   v.root = panel(screen, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
   v.bar = makeTopBar(v.root);
   for (RssRow &row : v.rows) {
@@ -2543,14 +2573,21 @@ void createRss(lv_obj_t *screen) {
   v.footerLine = line(v.root, RSS_DETAIL_X, RSS_FOOTER_LINE_Y, RSS_DETAIL_W, 1);
   v.updated = label(v.root, &lcd7_text15, RSS_DETAIL_X, RSS_FOOTER_LINE_Y + 12);
   v.position = label(v.root, &lcd7_text15, 0, RSS_FOOTER_LINE_Y + 12);
+  v.ok = panel(v.root, RSS_OK_X, RSS_OK_Y, RSS_OK_W, RSS_OK_H);
+  lv_obj_set_style_radius(v.ok, RSS_OK_H / 2, 0);
+  v.okLabel = label(v.ok, &lcd7_text28, 0, 0);
+  lv_label_set_text(v.okLabel, "OK");
+  lv_obj_center(v.okLabel);
+  lv_obj_add_flag(v.ok, LV_OBJ_FLAG_HIDDEN);
   v.drawnRevision = UINT32_MAX;
 }
 
 // Shrnutí pod titulkem až k čáře patičky: větším písmem, když se vejde celé,
 // jinak menším; co se nevejde ani tak, utnou tři tečky na posledním řádku.
-void placeRssSummary(const char *text, lv_coord_t top) {
-  lv_obj_t *summary = rss.summary;
-  const lv_coord_t room = RSS_FOOTER_LINE_Y - 14 - top;
+void placeRssSummary(RssView &v, const char *text, lv_coord_t top,
+                     lv_coord_t footerY) {
+  lv_obj_t *summary = v.summary;
+  const lv_coord_t room = footerY - 14 - top;
   const lv_font_t *font = &lcd7_text22;
   lv_coord_t lineSpace = 6;
   lv_point_t size;
@@ -2570,13 +2607,18 @@ void placeRssSummary(const char *text, lv_coord_t top) {
   setPosition(summary, RSS_DETAIL_X, top);
 }
 
-void syncRssDetail(const Palette &p, uint8_t count) {
-  RssView &v = rss;
+void syncRssDetail(RssView &v, const RssSource &source, const Palette &p) {
+  const uint8_t count = source.count;
   const bool shown = count > 0;
+  setVisible(v.ok, source.okShown);
+  setBackground(v.ok, p.night ? COLOR_ERROR : COLOR_AIR);
+  setColor(v.okLabel, COLOR_BACKGROUND);
   for (lv_obj_t *object : {v.time, v.title, v.summary, v.footerLine, v.position})
     setVisible(object, shown);
   if (!shown) return;
-  const RssDetailText &item = rssDetailTexts[v.selected];
+  RssEntry item;
+  source.entry(v.selected, item);
+  const lv_coord_t footerY = source.okShown ? RSS_FOOTER_LINE_OK_Y : RSS_FOOTER_LINE_Y;
   setText(v.time, item.time);
   setColor(v.time, p.night ? COLOR_ERROR : COLOR_OUTSIDE);
   const lv_coord_t titleTop = item.time[0] != '\0' ? RSS_DETAIL_TOP + 30 : RSS_DETAIL_TOP;
@@ -2585,10 +2627,8 @@ void syncRssDetail(const Palette &p, uint8_t count) {
   setPosition(v.title, RSS_DETAIL_X, titleTop);
   lv_obj_update_layout(v.title);
   const bool haveSummary = item.summary[0] != '\0';
-  placeRssSummary(haveSummary ? item.summary
-                              : (englishLanguage() ? "The feed sends no text for this story."
-                                                   : "Kanál k téhle zprávě text neposílá."),
-                  titleTop + lv_obj_get_height(v.title) + 16);
+  placeRssSummary(v, haveSummary ? item.summary : source.emptySummary,
+                  titleTop + lv_obj_get_height(v.title) + 16, footerY);
   setColor(v.summary, p.night ? COLOR_ERROR : (haveSummary ? COLOR_TEXT : COLOR_MUTED));
   char text[16];
   snprintf(text, sizeof(text), "%u / %u", static_cast<unsigned>(v.selected + 1),
@@ -2596,7 +2636,8 @@ void syncRssDetail(const Palette &p, uint8_t count) {
   setText(v.position, text);
   setColor(v.position, p.muted);
   // Pořadí vlevo, vpravo dole je "aktualizováno" jako všude.
-  setPosition(v.position, RSS_DETAIL_X, RSS_FOOTER_LINE_Y + 12);
+  setPosition(v.position, RSS_DETAIL_X, footerY + 12);
+  setPosition(v.footerLine, RSS_DETAIL_X, footerY);
   setBackground(v.footerLine, p.line);
 }
 
@@ -2606,8 +2647,7 @@ uint8_t rssPageCount(uint8_t count) {
 
 // Svislé tečky u levého okraje seznamu, jedna na stránku, uprostřed výšky
 // seznamu. Když se všechno vejde na jednu stránku, nejsou vidět.
-void syncRssPageDots(const Palette &p, uint8_t pages) {
-  RssView &v = rss;
+void syncRssPageDots(RssView &v, const Palette &p, uint8_t pages) {
   const uint8_t shown = pages > 1 ? pages : 0;
   const uint8_t active = v.scrollTop / RSS_VISIBLE_ROWS;
   const lv_coord_t first = RSS_LIST_TOP + (SCREEN_HEIGHT - RSS_LIST_TOP) / 2 -
@@ -2627,38 +2667,34 @@ void syncRssPageDots(const Palette &p, uint8_t pages) {
   }
 }
 
-void syncRss(const Palette &p) {
-  RssView &v = rss;
+void syncRssView(RssView &v, const RssSource &source, const Palette &p) {
   syncTopBar(v.bar, p);
-  const uint8_t count = rssCount();
+  const uint8_t count = source.count;
   if (v.selected >= count) v.selected = 0;
   // Po obnovení kanálu může být zpráv méně; stránka nesmí přesáhnout konec.
   const uint8_t pages = rssPageCount(count);
   if (v.scrollTop / RSS_VISIBLE_ROWS >= pages)
     v.scrollTop = pages > 0 ? (pages - 1) * RSS_VISIBLE_ROWS : 0;
-  syncRssPageDots(p, pages);
-  // "aktualizováno" se skládá z času a o půlnoci se přepíše na VČERA.
-  char updated[64];
-  const bool haveUpdated =
-      rssFooterShown && formatUpdatedMoment(rssUpdatedAt, updated, sizeof(updated));
-  setVisible(v.updated, haveUpdated && count > 0);
-  if (haveUpdated) setText(v.updated, updated);
+  syncRssPageDots(v, p, pages);
+  setVisible(v.updated, source.haveUpdated && count > 0);
+  if (source.haveUpdated) setText(v.updated, source.updated);
   setColor(v.updated, p.muted);
   placeUpdated(v.updated);
 
   const bool english = englishLanguage();
-  if (v.drawnRevision == rssRevision && v.drawnSelected == v.selected &&
+  if (v.drawnRevision == source.revision && v.drawnSelected == v.selected &&
       v.drawnNight == p.night && v.drawnEnglish == english &&
-      v.drawnScrollTop == v.scrollTop)
+      v.drawnScrollTop == v.scrollTop && v.drawnOk == source.okShown)
     return;
   v.drawnScrollTop = v.scrollTop;
-  v.drawnRevision = rssRevision;
+  v.drawnOk = source.okShown;
+  v.drawnRevision = source.revision;
   v.drawnSelected = v.selected;
   v.drawnNight = p.night;
   v.drawnEnglish = english;
 
   setVisible(v.status, count == 0);
-  setText(v.status, lv_label_get_text(rssStatusLabel));
+  setText(v.status, source.status);
   setColor(v.status, p.night ? COLOR_ERROR : COLOR_OUTSIDE);
   setVisible(v.divider, count > 0);
   setBackground(v.divider, p.line);
@@ -2669,7 +2705,8 @@ void syncRss(const Palette &p) {
     const uint8_t index = static_cast<uint8_t>(v.scrollTop + slot);
     setVisible(row.box, index < count);
     if (index >= count) continue;
-    const RssDetailText &item = rssDetailTexts[index];
+    RssEntry item;
+    source.entry(index, item);
     const bool selected = index == v.selected;
     if (lv_obj_get_height(row.box) != rowHeight) lv_obj_set_height(row.box, rowHeight);
     setPosition(row.box, 0, RSS_LIST_TOP + slot * rowHeight);
@@ -2677,7 +2714,7 @@ void syncRss(const Palette &p) {
                                     : COLOR_BACKGROUND);
     setBorder(row.box, p.night ? NIGHT_LINE : RSS_ROW_LINE);
     setText(row.time, item.time);
-    setColor(row.time, p.night ? COLOR_ERROR : COLOR_OUTSIDE);
+    setColor(row.time, p.night ? COLOR_ERROR : (item.bright ? COLOR_OUTSIDE : COLOR_MUTED));
     setVisible(row.time, item.time[0] != '\0');
     // Bez času začíná titulek nahoře; řádků titulku je tolik, kolik se do
     // řádku seznamu vejde (u šesti zpráv dva, u pěti i bez času tři).
@@ -2691,17 +2728,73 @@ void syncRss(const Palette &p) {
     setColor(row.title, p.night ? (selected ? COLOR_ERROR : NIGHT_MUTED)
                                 : (selected ? COLOR_TEXT : COLOR_MUTED));
   }
-  syncRssDetail(p, count);
+  syncRssDetail(v, source, p);
+}
+
+void syncRss(const Palette &p) {
+  RssSource source = {};
+  source.count = rssCount();
+  source.revision = rssRevision;
+  source.status = lv_label_get_text(rssStatusLabel);
+  source.emptySummary = englishLanguage() ? "The feed sends no text for this story."
+                                          : "Kanál k téhle zprávě text neposílá.";
+  // "aktualizováno" se skládá z času a o půlnoci se přepíše na VČERA.
+  source.haveUpdated = rssFooterShown && formatUpdatedMoment(rssUpdatedAt, source.updated,
+                                                             sizeof(source.updated));
+  source.entry = [](uint8_t index, RssEntry &entry) {
+    const RssDetailText &item = rssDetailTexts[index];
+    strlcpy(entry.time, item.time, sizeof(entry.time));
+    entry.title = item.title;
+    entry.summary = item.summary;
+    entry.bright = true;
+  };
+  syncRssView(rss, source, p);
+}
+
+uint8_t familyCount() { return familyModel != nullptr ? familyModel->count : 0; }
+
+void syncFamily(const Palette &p) {
+  RssSource source = {};
+  source.count = familyCount();
+  // Popisky DNES a VČERA se mění o půlnoci i bez nových dat.
+  const time_t now = time(nullptr);
+  struct tm local = {};
+  localtime_r(&now, &local);
+  source.revision = familyRevision * 400U + static_cast<uint32_t>(local.tm_yday);
+  source.status = familyStatusText();
+  source.emptySummary = "";
+  source.okShown = familyHeld;
+  source.entry = [](uint8_t index, RssEntry &entry) {
+    const FamilyRow &row = familyModel->rows[index];
+    familyMomentText(row, " · ", entry.time, sizeof(entry.time));
+    entry.title = row.title;
+    entry.summary = row.text;
+    entry.bright = row.fresh || row.events;
+  };
+  syncRssView(family, source, p);
+}
+
+void listTap(RssView &v, uint8_t count, int16_t x, int16_t y) {
+  if (count == 0 || x >= RSS_LIST_W || y < RSS_LIST_TOP) return;
+  const int slot = (y - RSS_LIST_TOP) / rssRowHeight(count);
+  const int index = v.scrollTop + slot;
+  if (slot >= RSS_VISIBLE_ROWS || index >= count) return;
+  v.selected = static_cast<uint8_t>(index);
+  sync(true);
 }
 
 void rssTap(int16_t x, int16_t y) {
-  if (!created || shownMode != HomeMode::Rss || x >= RSS_LIST_W) return;
-  const uint8_t count = rssCount();
-  if (count == 0 || y < RSS_LIST_TOP) return;
-  const int index = rss.scrollTop + (y - RSS_LIST_TOP) / rssRowHeight(count);
-  if (index >= count) return;
-  rss.selected = static_cast<uint8_t>(index);
-  sync(true);
+  if (created && shownMode == HomeMode::Rss) listTap(rss, rssCount(), x, y);
+}
+
+void familyTap(int16_t x, int16_t y) {
+  if (created && shownMode == HomeMode::Family) listTap(family, familyCount(), x, y);
+}
+
+bool familyOkHit(int16_t x, int16_t y) {
+  constexpr int SLACK = 14;
+  return created && shownMode == HomeMode::Family && x >= RSS_OK_X - SLACK &&
+         y >= RSS_OK_Y - SLACK;
 }
 
 // --- Škola ----------------------------------------------------------------
@@ -4124,12 +4217,15 @@ bool handleSwipe(int8_t direction) {
     return true;
   }
   // Svislý tah po seznamu zpráv přejde na další či předchozí stránku.
-  if (shownMode == HomeMode::Rss && vertical && startX < RSS_LIST_W) {
-    const int pages = rssPageCount(rssCount());
+  if ((shownMode == HomeMode::Rss || shownMode == HomeMode::Family) && vertical &&
+      startX < RSS_LIST_W) {
+    const bool familyList = shownMode == HomeMode::Family;
+    RssView &v = familyList ? family : rss;
+    const int pages = rssPageCount(familyList ? familyCount() : rssCount());
     if (pages <= 1) return true;
-    int page = rss.scrollTop / RSS_VISIBLE_ROWS + (direction < 0 ? 1 : -1);
+    int page = v.scrollTop / RSS_VISIBLE_ROWS + (direction < 0 ? 1 : -1);
     page = std::max(0, std::min(pages - 1, page));
-    rss.scrollTop = static_cast<uint8_t>(page * RSS_VISIBLE_ROWS);
+    v.scrollTop = static_cast<uint8_t>(page * RSS_VISIBLE_ROWS);
     sync(true);
     return true;
   }
@@ -4507,6 +4603,8 @@ HomeMode desiredMode() {
     return HomeMode::Traffic;
   if (activeScreen == DASHBOARD_SCREEN_CONTROLS && controlsPage != nullptr)
     return HomeMode::Controls;
+  if (activeScreen == DASHBOARD_SCREEN_FAMILY_NEWS && familyPage != nullptr)
+    return HomeMode::Family;
   // Družice (s noční oblohou) zůstávají kulaté: jeviště vlevo pod lištou,
   // vpravo Slunce a Měsíc. Samostatná obrazovka Slunce a Měsíc na 7" není.
   if (activeScreen == DASHBOARD_SCREEN_SATELLITES && satellitesPage != nullptr)
@@ -4528,7 +4626,8 @@ void create() {
   createForecast(screen);
   createRadar(screen);
   createAgenda(screen);
-  createRss(screen);
+  createRss(screen, rss);
+  createRss(screen, family);
   createSchool(screen);
   createPlanes(screen);
   createTraffic(screen);
@@ -4540,7 +4639,7 @@ void create() {
     lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
   for (lv_obj_t *root : {digital.root, analog.root, values.root, forecast.root,
                          radar.root, agenda.root, rss.root, school.root, planes.root,
-                         traffic.root, controls.root})
+                         traffic.root, controls.root, family.root})
     lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
   created = true;
 }
@@ -4586,6 +4685,13 @@ void applyMode(HomeMode mode) {
   setVisible(traffic.root, mode == HomeMode::Traffic);
   if (mode == HomeMode::Controls) controls.drawnRevision = UINT32_MAX;
   setVisible(controls.root, mode == HomeMode::Controls);
+  if (mode == HomeMode::Family && shownMode != HomeMode::Family) {
+    // Otevírá se vždycky na nejnovější novince.
+    family.selected = 0;
+    family.scrollTop = 0;
+    family.drawnRevision = UINT32_MAX;
+  }
+  setVisible(family.root, mode == HomeMode::Family);
   if (mode == HomeMode::Retro && shownMode != HomeMode::Retro) {
     lv_obj_move_foreground(retroLcdObject());
     updateRetroFace(true);
@@ -4631,6 +4737,7 @@ void sync(bool force) {
     case HomeMode::Planes: syncPlanes(p); break;
     case HomeMode::Traffic: syncTraffic(p); break;
     case HomeMode::Controls: syncControls(p); break;
+    case HomeMode::Family: syncFamily(p); break;
     case HomeMode::RoundLeft: syncSkySide(p); break;
     // Retro LCD plní dashboard ze smyčky (updateRetroFace).
     case HomeMode::Retro: break;

@@ -4,6 +4,7 @@
 #include "SchoolLayout.h"
 #include "SchoolService.h"
 #include "SatelliteService.h"
+#include "FamilyNewsFeed.h"
 #include "TrafficRender.h"
 #include "TrafficService.h"
 #include "HomeControlService.h"
@@ -55,12 +56,17 @@ void rssTap(int16_t x, int16_t y);
 void controlsTap(int16_t x, int16_t y);
 void planesFrameChanged(const uint16_t *pixels);
 void trafficFrameChanged(const uint16_t *pixels);
+void familyTap(int16_t x, int16_t y);
+bool familyOkHit(int16_t x, int16_t y);
 bool stageAtLeft();
 void adaptSettings();
 }  // namespace lcd7
 #endif
 
 // Ovládání (definice u konce souboru, před 7").
+#if !HODINY_BOARD_LCD7
+void familyRoundTap(int16_t x, int16_t y);
+#endif
 int controlsTileAt(int16_t x, int16_t y);
 void clockDashboardMaintainControls();
 
@@ -247,6 +253,9 @@ lv_obj_t *trafficTextPanel = nullptr;
 constexpr uint8_t TRAFFIC_TEXT_ROW_COUNT = 16;
 lv_obj_t *trafficTextRows[TRAFFIC_TEXT_ROW_COUNT] = {};
 bool trafficFeatureAvailable = false;
+// Obrazovka Rodokmen (definice u konce souboru, před 7").
+lv_obj_t *familyPage = nullptr;
+bool familyFeatureAvailable = false;
 uint8_t trafficPageShown = TRAFFIC_PAGE_MAP;
 // Poslední snímek kvůli překreslení po přepnutí stránky. Leží v PSRAM.
 TrafficSnapshot *trafficLastSnapshot = nullptr;
@@ -525,6 +534,7 @@ enum DashboardScreen : uint8_t {
   DASHBOARD_SCREEN_SATELLITES = CLOCK_SCREEN_SATELLITES,
   DASHBOARD_SCREEN_TRAFFIC = CLOCK_SCREEN_TRAFFIC,
   DASHBOARD_SCREEN_CONTROLS = CLOCK_SCREEN_CONTROLS,
+  DASHBOARD_SCREEN_FAMILY_NEWS = CLOCK_SCREEN_FAMILY_NEWS,
 };
 uint8_t activeScreen = DASHBOARD_SCREEN_CLOCK;
 bool radarFeatureAvailable = true;
@@ -646,6 +656,7 @@ RssVisibilityCallback planesVisibilityCallback = nullptr;
 RssVisibilityCallback satellitesVisibilityCallback = nullptr;
 RssVisibilityCallback trafficVisibilityCallback = nullptr;
 RssVisibilityCallback controlsVisibilityCallback = nullptr;
+RssVisibilityCallback familyVisibilityCallback = nullptr;
 WebPasswordResetCallback webPasswordResetCallback = nullptr;
 bool webPasswordConfigured = false;
 // Smazání chce druhé klepnutí do pěti sekund; 0 = nepotvrzuje se.
@@ -972,6 +983,7 @@ lv_obj_t *overlayPage(uint8_t screen) {
     case DASHBOARD_SCREEN_SATELLITES: return satellitesPage;
     case DASHBOARD_SCREEN_TRAFFIC: return trafficPage;
     case DASHBOARD_SCREEN_CONTROLS: return controlsPage;
+    case DASHBOARD_SCREEN_FAMILY_NEWS: return familyPage;
     case DASHBOARD_SCREEN_FORECAST: return forecastPage;
     case DASHBOARD_SCREEN_PLANES: return planesPage;
     default: return nullptr;
@@ -1000,6 +1012,8 @@ bool screenAvailable(uint8_t screen) {
       return trafficFeatureAvailable && trafficPage != nullptr;
     case DASHBOARD_SCREEN_CONTROLS:
       return controlsFeatureAvailable && controlsPage != nullptr;
+    case DASHBOARD_SCREEN_FAMILY_NEWS:
+      return familyFeatureAvailable && familyPage != nullptr;
     default: return true;
   }
 }
@@ -1127,6 +1141,11 @@ void setActiveScreen(uint8_t screen) {
   const bool isControls = screen == DASHBOARD_SCREEN_CONTROLS;
   if (wasControls != isControls && controlsVisibilityCallback != nullptr)
     controlsVisibilityCallback(isControls);
+  // Novinky z rodokmenu se stahují i schované; otevření jen popožene stará data.
+  const bool wasFamily = previous == DASHBOARD_SCREEN_FAMILY_NEWS;
+  const bool isFamily = screen == DASHBOARD_SCREEN_FAMILY_NEWS;
+  if (wasFamily != isFamily && familyVisibilityCallback != nullptr)
+    familyVisibilityCallback(isFamily);
   // Stránka se právě vytáhla dopředu, takže ukazatel musí zpátky nad ni.
   updateScreenDots();
 }
@@ -7917,6 +7936,7 @@ void clockDashboardApplyConfiguration(const ClockConfig &config) {
   clockDashboardSetSatellitesAvailable(clockConfigSatellitesAvailable(config));
   clockDashboardSetTrafficAvailable(clockConfigTrafficAvailable(config));
   clockDashboardSetControlsAvailable(clockConfigControlsAvailable(config));
+  clockDashboardSetFamilyNewsAvailable(clockConfigFamilyNewsAvailable(config));
   // Vypínač úkolů mění rozvržení bez nového stažení.
   layoutSchoolPage();
   if (!radarFeatureAvailable && activeScreen == DASHBOARD_SCREEN_RADAR) {
@@ -8819,6 +8839,14 @@ void clockDashboardHandleSingleTap(int16_t x, int16_t y) {
     if (rssDetailOpen) return;
     const int index = rssItemAt(y);
     if (index >= 0) openRssDetail(static_cast<size_t>(index));
+    return;
+  }
+  if (activeScreen == DASHBOARD_SCREEN_FAMILY_NEWS) {
+#if HODINY_BOARD_LCD7
+    lcd7::familyTap(static_cast<int16_t>(x + STAGE_X), y);
+#else
+    familyRoundTap(x, y);
+#endif
     return;
   }
   if (activeScreen != DASHBOARD_SCREEN_PLANES) return;
@@ -10644,6 +10672,7 @@ void clockDashboardSetFirmwareUpdateActive(bool active) {
       lv_obj_add_flag(trafficPage, LV_OBJ_FLAG_HIDDEN);
     if (controlsPage != nullptr)
       lv_obj_add_flag(controlsPage, LV_OBJ_FLAG_HIDDEN);
+    if (familyPage != nullptr) lv_obj_add_flag(familyPage, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(settingsPage, LV_OBJ_FLAG_HIDDEN);
     if (activeScreen == DASHBOARD_SCREEN_RADAR &&
         radarVisibilityCallback != nullptr)
@@ -10705,6 +10734,9 @@ void clockDashboardSetFirmwareUpdateActive(bool active) {
                controlsPage != nullptr) {
       lv_obj_clear_flag(controlsPage, LV_OBJ_FLAG_HIDDEN);
       if (controlsVisibilityCallback != nullptr) controlsVisibilityCallback(true);
+    } else if (activeScreen == DASHBOARD_SCREEN_FAMILY_NEWS &&
+               familyPage != nullptr) {
+      lv_obj_clear_flag(familyPage, LV_OBJ_FLAG_HIDDEN);
     } else {
       lv_obj_clear_flag(primaryClockPage(), LV_OBJ_FLAG_HIDDEN);
     }
@@ -11549,6 +11581,481 @@ void clockDashboardMaintainControls() {
   ++controlsRevision;
 #if !HODINY_BOARD_LCD7
   applyControlsRound();
+#endif
+}
+
+// --- Rodokmen ----------------------------------------------------------------
+// Novinky z rodokmenu: vlastní řádky v PSRAM, společné pro kulatý displej
+// (seznam po čtyřech a detail po klepnutí) i 7" (seznam vlevo, text vpravo
+// jako u zpráv). Dnešní výročí jsou jeden řádek na začátku seznamu, jejich
+// výčet je v textu. Tlačítko OK se ukazuje, jen když se obrazovka otevřela
+// sama (clockDashboardSetFamilyNewsHeld).
+constexpr uint8_t FAMILY_MAX_ROWS = 18;
+
+struct FamilyRow {
+  int64_t at = 0;
+  bool fresh = false;
+  bool events = false;
+  char tree[FAMILY_NEWS_TREE_LENGTH] = "";
+  char title[FAMILY_NEWS_TITLE_LENGTH] = "";
+  char text[FAMILY_NEWS_TEXT_LENGTH] = "";
+};
+
+struct FamilyModel {
+  bool haveData = false;
+  uint8_t count = 0;
+  char message[64] = "";
+  FamilyRow rows[FAMILY_MAX_ROWS];
+};
+
+FamilyModel *familyModel = nullptr;
+uint32_t familyRevision = 0;
+bool familyHeld = false;
+bool familyDetailOpen = false;
+
+const char *familyStatusText() {
+  if (familyModel != nullptr && familyModel->message[0] != '\0')
+    return familyModel->message;
+  if (familyModel != nullptr && familyModel->haveData)
+    return englishLanguage() ? "No news from the family tree"
+                             : "Z rodokmenu nejsou žádné novinky";
+  return englishLanguage() ? "Loading family news..." : "Načítám novinky z rodokmenu...";
+}
+
+// "DNES 10:20", "VČERA 19:04", "PO 21.12." a za ním strom, když se ukazují oba.
+void familyMomentText(const FamilyRow &row, const char *separator, char *text,
+                      size_t capacity) {
+  const bool english = englishLanguage();
+  if (row.events) {
+    strlcpy(text, english ? "TODAY IN THE FAMILY" : "DNES V RODINĚ", capacity);
+    return;
+  }
+  const time_t value = static_cast<time_t>(row.at);
+  const time_t now = time(nullptr);
+  const time_t dayBefore = now - 24 * 60 * 60;
+  struct tm moment = {};
+  struct tm today = {};
+  struct tm yesterday = {};
+  localtime_r(&value, &moment);
+  localtime_r(&now, &today);
+  localtime_r(&dayBefore, &yesterday);
+  const auto sameDay = [&moment](const struct tm &other) {
+    return moment.tm_year == other.tm_year && moment.tm_yday == other.tm_yday;
+  };
+  char when[24];
+  if (sameDay(today) || sameDay(yesterday)) {
+    const char *day = sameDay(today) ? (english ? "TODAY" : "DNES")
+                                     : (english ? "YESTERDAY" : "VČERA");
+    snprintf(when, sizeof(when), "%s %d:%02d", day, moment.tm_hour, moment.tm_min);
+  } else if (english) {
+    snprintf(when, sizeof(when), "%s %d/%d", forecastWeekdayName(moment.tm_wday),
+             moment.tm_mon + 1, moment.tm_mday);
+  } else {
+    snprintf(when, sizeof(when), "%s %d.%d.", forecastWeekdayName(moment.tm_wday),
+             moment.tm_mday, moment.tm_mon + 1);
+  }
+  snprintf(text, capacity, "%s%s%s", when, row.tree[0] != '\0' ? separator : "",
+           row.tree);
+}
+
+#if !HODINY_BOARD_LCD7
+constexpr uint8_t FAMILY_ROUND_ROWS = 4;
+// Společná šířka řádků: rohy bloku 344 x 284 leží 223 px od středu.
+constexpr int FAMILY_ROUND_WIDTH = 344;
+constexpr int FAMILY_ROUND_TOP = 98;
+constexpr int FAMILY_ROUND_PITCH = 74;
+constexpr int FAMILY_ROUND_FOOTER_Y = 186;
+constexpr int FAMILY_ROUND_OK_W = 130;
+constexpr int FAMILY_ROUND_OK_H = 46;
+constexpr int FAMILY_ROUND_OK_TOP = 398;
+// Text detailu smí dolů jen nad tlačítko OK, nebo nad okraj kruhu.
+constexpr int FAMILY_ROUND_TEXT_BOTTOM = 420;
+constexpr int FAMILY_ROUND_TEXT_BOTTOM_HELD = FAMILY_ROUND_OK_TOP - 10;
+constexpr unsigned long FAMILY_DETAIL_TIMEOUT_MS = 3UL * 60UL * 1000UL;
+
+lv_obj_t *familyClockLabel = nullptr;
+lv_obj_t *familyStatusLabel = nullptr;
+lv_obj_t *familyFooterLabel = nullptr;
+lv_obj_t *familyWhen[FAMILY_ROUND_ROWS] = {};
+lv_obj_t *familyTitles[FAMILY_ROUND_ROWS] = {};
+lv_obj_t *familyDetailPanel = nullptr;
+lv_obj_t *familyDetailWhen = nullptr;
+lv_obj_t *familyDetailTitle = nullptr;
+lv_obj_t *familyDetailText = nullptr;
+lv_obj_t *familyOkButton = nullptr;
+lv_obj_t *familyOkLabel = nullptr;
+uint8_t familyPageShown = 0;
+uint8_t familyDetailIndex = 0;
+unsigned long familyDetailOpenedAt = 0;
+
+lv_obj_t *familyFullPanel(lv_obj_t *parent) {
+  lv_obj_t *object = lv_obj_create(parent);
+  lv_obj_set_size(object, 480, 480);
+  lv_obj_center(object);
+  lv_obj_set_style_bg_color(object, COLOR_BACKGROUND, 0);
+  lv_obj_set_style_bg_opa(object, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(object, 0, 0);
+  lv_obj_set_style_pad_all(object, 0, 0);
+  lv_obj_set_style_radius(object, 0, 0);
+  lv_obj_clear_flag(object, LV_OBJ_FLAG_SCROLLABLE);
+  return object;
+}
+
+void createFamilyPage(lv_obj_t *screen) {
+  TrafficPsramAllocations psramAllocations;
+  familyPage = familyFullPanel(screen);
+  familyClockLabel = makeLabel(familyPage, &clock_czech_20, COLOR_TEXT);
+  lv_label_set_text(familyClockLabel, "");
+  alignCenter(familyClockLabel, 0, STATUS_LINE_Y);
+  familyStatusLabel = makeLabel(familyPage, &clock_czech_16, COLOR_OUTSIDE);
+  lv_label_set_long_mode(familyStatusLabel, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(familyStatusLabel, 340);
+  lv_obj_set_style_text_align(familyStatusLabel, LV_TEXT_ALIGN_CENTER, 0);
+  alignCenter(familyStatusLabel, 0, 0);
+  for (uint8_t slot = 0; slot < FAMILY_ROUND_ROWS; ++slot) {
+    const int top = FAMILY_ROUND_TOP + slot * FAMILY_ROUND_PITCH;
+    familyWhen[slot] = makeLabel(familyPage, &clock_czech_14, COLOR_OUTSIDE);
+    lv_obj_set_pos(familyWhen[slot], 240 - FAMILY_ROUND_WIDTH / 2, top);
+    lv_obj_t *title = makeLabel(familyPage, &clock_czech_16, COLOR_TEXT);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(title, FAMILY_ROUND_WIDTH,
+                    2 * lv_font_get_line_height(&clock_czech_16));
+    lv_obj_set_pos(title, 240 - FAMILY_ROUND_WIDTH / 2, top + 20);
+    familyTitles[slot] = title;
+  }
+  familyFooterLabel = makeLabel(familyPage, &clock_czech_14, COLOR_MUTED);
+
+  familyDetailPanel = familyFullPanel(familyPage);
+  familyDetailWhen = makeLabel(familyDetailPanel, &clock_czech_14, COLOR_OUTSIDE);
+  familyDetailTitle = makeLabel(familyDetailPanel, &clock_czech_20, COLOR_TEXT);
+  lv_label_set_long_mode(familyDetailTitle, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(familyDetailTitle, 300);
+  lv_obj_set_style_text_align(familyDetailTitle, LV_TEXT_ALIGN_CENTER, 0);
+  familyDetailText = makeLabel(familyDetailPanel, &clock_czech_16, COLOR_TEXT);
+  lv_obj_set_width(familyDetailText, FAMILY_ROUND_WIDTH);
+  lv_obj_set_style_text_line_space(familyDetailText, 2, 0);
+  lv_obj_add_flag(familyDetailPanel, LV_OBJ_FLAG_HIDDEN);
+
+  familyOkButton = lv_obj_create(familyPage);
+  lv_obj_set_size(familyOkButton, FAMILY_ROUND_OK_W, FAMILY_ROUND_OK_H);
+  lv_obj_set_pos(familyOkButton, 240 - FAMILY_ROUND_OK_W / 2, FAMILY_ROUND_OK_TOP);
+  lv_obj_set_style_radius(familyOkButton, FAMILY_ROUND_OK_H / 2, 0);
+  lv_obj_set_style_border_width(familyOkButton, 0, 0);
+  lv_obj_set_style_pad_all(familyOkButton, 0, 0);
+  lv_obj_clear_flag(familyOkButton, LV_OBJ_FLAG_SCROLLABLE);
+  familyOkLabel = makeLabel(familyOkButton, &clock_czech_20, COLOR_BACKGROUND);
+  lv_label_set_text(familyOkLabel, "OK");
+  lv_obj_center(familyOkLabel);
+  lv_obj_add_flag(familyOkButton, LV_OBJ_FLAG_HIDDEN);
+
+  makeChildrenTapThrough(familyPage);
+  lv_obj_add_flag(familyPage, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(familyPage, LV_OBJ_FLAG_HIDDEN);
+}
+
+uint8_t familyPageCount() {
+  const uint8_t count = familyModel != nullptr ? familyModel->count : 0;
+  return (count + FAMILY_ROUND_ROWS - 1) / FAMILY_ROUND_ROWS;
+}
+
+// Kdy, titulek a text pod sebou, svisle na střed místa nad tlačítkem. Text,
+// který se nevejde, končí třemi tečkami na posledním celém řádku.
+void drawFamilyDetail() {
+  const FamilyRow &row = familyModel->rows[familyDetailIndex];
+  const bool night = redNightVisualEnabled();
+  char when[64];
+  familyMomentText(row, "  ", when, sizeof(when));
+  lv_label_set_text(familyDetailWhen, when);
+  setTextColor(familyDetailWhen, night ? COLOR_ERROR : COLOR_OUTSIDE);
+  lv_label_set_text(familyDetailTitle, row.title);
+  setTextColor(familyDetailTitle, night ? COLOR_ERROR : COLOR_TEXT);
+  setTextColor(familyDetailText, night ? COLOR_ERROR : COLOR_TEXT);
+  lv_label_set_long_mode(familyDetailText, LV_LABEL_LONG_WRAP);
+  lv_obj_set_height(familyDetailText, LV_SIZE_CONTENT);
+  lv_label_set_text(familyDetailText, row.text);
+  lv_obj_update_layout(familyDetailPanel);
+  constexpr int GAP = 10;
+  constexpr int TOP_LIMIT = 42;
+  const int bottom = familyHeld ? FAMILY_ROUND_TEXT_BOTTOM_HELD : FAMILY_ROUND_TEXT_BOTTOM;
+  const int whenHeight = lv_obj_get_height(familyDetailWhen);
+  const int titleHeight = lv_obj_get_height(familyDetailTitle);
+  int textHeight = lv_obj_get_height(familyDetailText);
+  const int head = whenHeight + GAP + titleHeight + GAP;
+  const int room = bottom - TOP_LIMIT - head;
+  if (textHeight > room) {
+    const int lineHeight = lv_font_get_line_height(&clock_czech_16) + 2;
+    textHeight = std::max(1, room / lineHeight) * lineHeight;
+    lv_label_set_long_mode(familyDetailText, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(familyDetailText, textHeight);
+  }
+  int top = std::max(TOP_LIMIT, (TOP_LIMIT + bottom - head - textHeight) / 2);
+  lv_obj_align(familyDetailWhen, LV_ALIGN_TOP_MID, 0, top);
+  top += whenHeight + GAP;
+  lv_obj_align(familyDetailTitle, LV_ALIGN_TOP_MID, 0, top);
+  top += titleHeight + GAP;
+  lv_obj_align(familyDetailText, LV_ALIGN_TOP_MID, 0, top);
+}
+
+void drawFamilyPage() {
+  if (familyPage == nullptr || familyModel == nullptr) return;
+  const bool night = redNightVisualEnabled();
+  const uint8_t count = familyModel->count;
+  const uint8_t pages = familyPageCount();
+  if (familyPageShown >= pages) familyPageShown = 0;
+  char text[64];
+  const bool haveClock = composeStatusLineText(text, sizeof(text));
+  setObjectVisible(familyClockLabel, haveClock);
+  if (haveClock) {
+    setTextColor(familyClockLabel, statusLineColor());
+    lv_label_set_text(familyClockLabel, text);
+  }
+  setObjectVisible(familyStatusLabel, count == 0);
+  lv_label_set_text(familyStatusLabel, familyStatusText());
+  setTextColor(familyStatusLabel, night ? COLOR_ERROR : COLOR_OUTSIDE);
+  for (uint8_t slot = 0; slot < FAMILY_ROUND_ROWS; ++slot) {
+    const uint8_t index = familyPageShown * FAMILY_ROUND_ROWS + slot;
+    const bool shown = index < count;
+    setObjectVisible(familyWhen[slot], shown);
+    setObjectVisible(familyTitles[slot], shown);
+    if (!shown) continue;
+    const FamilyRow &row = familyModel->rows[index];
+    const bool bright = row.fresh || row.events;
+    familyMomentText(row, "  ", text, sizeof(text));
+    lv_label_set_text(familyWhen[slot], text);
+    setTextColor(familyWhen[slot], night ? COLOR_ERROR : bright ? COLOR_OUTSIDE : COLOR_MUTED);
+    lv_label_set_text(familyTitles[slot], row.title);
+    setTextColor(familyTitles[slot], night ? COLOR_ERROR : COLOR_TEXT);
+  }
+  const char *name = englishLanguage() ? "FAMILY TREE" : "RODOKMEN";
+  if (pages > 1)
+    snprintf(text, sizeof(text), "%s  %u/%u", name, familyPageShown + 1U, pages + 0U);
+  else
+    strlcpy(text, name, sizeof(text));
+  lv_label_set_text(familyFooterLabel, text);
+  setTextColor(familyFooterLabel, night ? COLOR_ERROR : COLOR_MUTED);
+  alignCenter(familyFooterLabel, 0, FAMILY_ROUND_FOOTER_Y);
+  setObjectVisible(familyFooterLabel, !familyHeld);
+  setObjectVisible(familyOkButton, familyHeld);
+  lv_obj_set_style_bg_color(familyOkButton, night ? COLOR_ERROR : COLOR_AIR, 0);
+  if (familyDetailOpen) {
+    if (familyDetailIndex >= count) {
+      familyDetailOpen = false;
+    } else {
+      drawFamilyDetail();
+    }
+  }
+  setObjectVisible(familyDetailPanel, familyDetailOpen);
+  lv_obj_move_foreground(familyOkButton);
+}
+
+void familyRoundTap(int16_t x, int16_t y) {
+  (void)x;
+  if (familyModel == nullptr || familyDetailOpen) return;
+  const int slot = (y - FAMILY_ROUND_TOP + 7) / FAMILY_ROUND_PITCH;
+  if (y < FAMILY_ROUND_TOP - 7 || slot < 0 || slot >= FAMILY_ROUND_ROWS) return;
+  const uint8_t index = familyPageShown * FAMILY_ROUND_ROWS + slot;
+  if (index >= familyModel->count) return;
+  familyDetailIndex = index;
+  familyDetailOpen = true;
+  familyDetailOpenedAt = millis();
+  drawFamilyPage();
+}
+#else
+// 7" kreslí celou stránku samo (ClockDashboardLcd7.h); překresluje se podle
+// familyRevision.
+void drawFamilyPage() {}
+#endif
+
+bool clockDashboardFamilyNewsVisible() {
+  return activeScreen == DASHBOARD_SCREEN_FAMILY_NEWS;
+}
+
+void clockDashboardSetFamilyNewsVisible(bool visible) {
+  setActiveScreen(visible ? DASHBOARD_SCREEN_FAMILY_NEWS : DASHBOARD_SCREEN_CLOCK);
+}
+
+void clockDashboardSetFamilyNewsVisibilityCallback(RssVisibilityCallback visibility) {
+  familyVisibilityCallback = visibility;
+}
+
+void clockDashboardSetFamilyNewsAvailable(bool available) {
+  // Stránka i řádky vznikají až s prvním zapnutím obrazovky.
+  if (available && familyModel == nullptr) {
+    void *memory = heap_caps_calloc(1, sizeof(FamilyModel),
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (memory != nullptr) familyModel = new (memory) FamilyModel();
+  }
+  if (available && familyPage == nullptr && dashboardScreen != nullptr &&
+      familyModel != nullptr) {
+#if HODINY_BOARD_LCD7
+    // Prázdná stránka jen kvůli overlayPage(), stejně jako u Ovládání.
+    familyPage = lv_obj_create(dashboardScreen);
+    lv_obj_set_size(familyPage, 1, 1);
+    lv_obj_set_style_bg_opa(familyPage, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(familyPage, 0, 0);
+    lv_obj_add_flag(familyPage, LV_OBJ_FLAG_HIDDEN);
+#else
+    createFamilyPage(dashboardScreen);
+#endif
+  }
+  if (familyFeatureAvailable == available) return;
+  familyFeatureAvailable = available;
+  if (!available && activeScreen == DASHBOARD_SCREEN_FAMILY_NEWS) {
+    activeScreen = DASHBOARD_SCREEN_CLOCK;
+    if (familyPage != nullptr) lv_obj_add_flag(familyPage, LV_OBJ_FLAG_HIDDEN);
+    if (!settingsVisible && !firmwareUpdateActive) {
+      lv_obj_clear_flag(primaryClockPage(), LV_OBJ_FLAG_HIDDEN);
+      lv_obj_move_foreground(primaryClockPage());
+    }
+    if (familyVisibilityCallback != nullptr) familyVisibilityCallback(false);
+  }
+  updateScreenDots();
+}
+
+void clockDashboardSetFamilyNews(const FamilyNewsData &data, uint8_t treeMask) {
+  if (familyModel == nullptr) return;
+  FamilyModel &model = *familyModel;
+  const time_t now = time(nullptr);
+  struct tm local = {};
+  localtime_r(&now, &local);
+  const int32_t today =
+      (local.tm_year + 1900) * 10000 + (local.tm_mon + 1) * 100 + local.tm_mday;
+  const bool english = englishLanguage();
+  uint8_t treesShown = 0;
+  for (uint8_t tree = 1; tree <= data.treeCount; ++tree)
+    if (familyNewsTreeWanted(treeMask, tree)) ++treesShown;
+  model.count = 0;
+  model.haveData = true;
+  model.message[0] = '\0';
+
+  const size_t events = familyNewsEventCount(data, treeMask, today);
+  if (events > 0 && !familyNewsHasFresh(data, treeMask, now)) {
+    FamilyRow &row = model.rows[model.count++];
+    row = FamilyRow();
+    row.events = true;
+    size_t written = 0;
+    for (uint8_t index = 0; index < data.eventCount; ++index) {
+      const FamilyNewsEvent &event = data.events[index];
+      if (!familyNewsTreeWanted(treeMask, event.tree)) continue;
+      char line[FAMILY_NEWS_NAME_LENGTH + 48];
+      familyNewsEventText(event, english, line, sizeof(line));
+      if (row.title[0] == '\0') strlcpy(row.title, line, sizeof(row.title));
+      // Jen celé věty: useknutá by mohla skončit půlkou znaku.
+      const size_t length = strlen(line) + (written > 0 ? 1 : 0);
+      if (written + length >= sizeof(row.text)) break;
+      written += snprintf(row.text + written, sizeof(row.text) - written, "%s%s",
+                          written > 0 ? "\n" : "", line);
+    }
+    if (events == 1) {
+      row.text[0] = '\0';
+    } else {
+      const size_t length = strlen(row.title);
+      snprintf(row.title + length, sizeof(row.title) - length,
+               english ? " and %u more" : " a další %u",
+               static_cast<unsigned>(events - 1));
+    }
+  }
+  for (uint8_t index = 0; index < data.itemCount && model.count < FAMILY_MAX_ROWS;
+       ++index) {
+    const FamilyNewsItem &item = data.items[index];
+    if (!familyNewsTreeWanted(treeMask, item.tree)) continue;
+    FamilyRow &row = model.rows[model.count++];
+    row = FamilyRow();
+    row.at = item.at;
+    row.fresh = now - item.seen < FAMILY_NEWS_FRESH_SECONDS;
+    if (treesShown > 1)
+      strlcpy(row.tree, data.trees[item.tree - 1], sizeof(row.tree));
+    strlcpy(row.title, item.title, sizeof(row.title));
+    strlcpy(row.text, item.text, sizeof(row.text));
+  }
+  ++familyRevision;
+  drawFamilyPage();
+}
+
+void clockDashboardSetFamilyNewsMessage(const char *message) {
+  if (familyModel == nullptr) return;
+  familyModel->haveData = false;
+  familyModel->count = 0;
+  strlcpy(familyModel->message, message != nullptr ? message : "",
+          sizeof(familyModel->message));
+  ++familyRevision;
+  drawFamilyPage();
+}
+
+bool clockDashboardFamilyNewsHasRows() {
+  return familyModel != nullptr && familyModel->count > 0;
+}
+
+void clockDashboardSetFamilyNewsHeld(bool held) {
+  if (familyHeld == held) return;
+  familyHeld = held;
+#if !HODINY_BOARD_LCD7
+  if (held) {
+    // Samo se otevírá vždycky na nejnovějších novinkách.
+    familyPageShown = 0;
+    familyDetailOpen = false;
+  }
+#endif
+  ++familyRevision;
+  drawFamilyPage();
+}
+
+bool clockDashboardFamilyNewsOkTap(int16_t x, int16_t y) {
+  if (!familyHeld || activeScreen != DASHBOARD_SCREEN_FAMILY_NEWS ||
+      settingsVisible || firmwareUpdateActive)
+    return false;
+#if HODINY_BOARD_LCD7
+  return lcd7::familyOkHit(static_cast<int16_t>(x + STAGE_X), y);
+#else
+  // O pár pixelů víc než tlačítko: u spodního okraje kruhu se míří hůř.
+  constexpr int SLACK = 12;
+  return abs(x - 240) <= FAMILY_ROUND_OK_W / 2 + SLACK &&
+         y >= FAMILY_ROUND_OK_TOP - 6;
+#endif
+}
+
+bool clockDashboardSwipeFamilyNews(int8_t direction) {
+#if HODINY_BOARD_LCD7
+  // Listování obstará lcd7::handleSwipe.
+  (void)direction;
+  return false;
+#else
+  if (activeScreen != DASHBOARD_SCREEN_FAMILY_NEWS || familyModel == nullptr ||
+      settingsVisible || firmwareUpdateActive)
+    return false;
+  const uint8_t pages = familyPageCount();
+  if (familyDetailOpen) {
+    familyDetailOpen = false;
+  } else if (pages > 1) {
+    familyPageShown = (familyPageShown + (direction < 0 ? 1 : pages - 1)) % pages;
+  }
+  drawFamilyPage();
+  return true;
+#endif
+}
+
+bool clockDashboardFamilyNewsDetailOpen() {
+  return activeScreen == DASHBOARD_SCREEN_FAMILY_NEWS && familyDetailOpen;
+}
+
+// Zavře zapomenutý detail a překreslí stránku, když se změní minuta, noční
+// vzhled nebo jazyk.
+void clockDashboardMaintainFamilyNews() {
+#if !HODINY_BOARD_LCD7
+  if (activeScreen != DASHBOARD_SCREEN_FAMILY_NEWS) {
+    familyDetailOpen = false;
+    return;
+  }
+  static uint32_t drawnSignature = 0;
+  const uint32_t signature =
+      static_cast<uint32_t>(time(nullptr) / 60) * 4U +
+      (redNightVisualEnabled() ? 2U : 0U) + (englishLanguage() ? 1U : 0U);
+  const bool expired =
+      familyDetailOpen && millis() - familyDetailOpenedAt >= FAMILY_DETAIL_TIMEOUT_MS;
+  if (expired) familyDetailOpen = false;
+  if (!expired && signature == drawnSignature) return;
+  drawnSignature = signature;
+  drawFamilyPage();
 #endif
 }
 

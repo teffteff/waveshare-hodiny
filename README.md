@@ -63,7 +63,7 @@ a pod nimi mřížka až osmi nezávislých hodnot s devátou na středu pod nim
 - rozsahy 25, 50, 100 a 200 km nebo celou ČR ovládané přetažením prstu,
 - červenou noční paletu radaru se zachováním rozlišení intenzity srážek,
 - volitelné automatické střídání hodin, radaru, zpráv, předpovědi, letadel,
-  agendy, rozvrhu, družic a dopravy se samostatnou dobou zobrazení a vlastním pořadím
+  agendy, rozvrhu, družic, dopravy a rodokmenu se samostatnou dobou zobrazení a vlastním pořadím
   obrazovek,
 - obrazovku se zprávami z libovolného kanálu RSS nebo Atom,
 - obrazovku s agendou z Google Kalendáře, sloučenou z několika kalendářů
@@ -108,6 +108,10 @@ a pod nimi mřížka až osmi nezávislých hodnot s devátou na středu pod nim
 - obrazovku Doprava: cesty do Prahy a do Benešova a D1 oběma směry obarvené
   podle provozu, doba jízdy tam i zpět s tím, kudy jet, výstrahy a odjezdy
   z vlastního serveru,
+- obrazovku Rodokmen: novinky z rodinných stromů a dnešní výročí v rodině
+  z vlastního serveru; když přijde něco nového, na chvíli se otevře sama
+  (hned, nebo jednou denně v daný čas), zavře ji tlačítko OK a hodiny se vrátí
+  na předchozí obrazovku,
 - noční oblohu na druhé stránce družic (tažením prstu): planety, Měsíc s fází
   a dráhou celého jeho přechodu oblohou až k západu (v noci po východu Slunce tlumeně), ve dne celou dráhu
   Slunce od východu do západu, jasné hvězdy, obrazce souhvězdí se jmény, ekliptiku a kolem

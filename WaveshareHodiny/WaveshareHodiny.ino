@@ -28,6 +28,8 @@
 #include "SatelliteService.h"
 #include "TrafficService.h"
 #include "HomeControlService.h"
+#include "FamilyNewsService.h"
+#include <Preferences.h>
 #include "SharedFrames.h"
 #include "MemoryCensus.h"
 #include "HaHistoryBuckets.h"
@@ -242,6 +244,15 @@ unsigned long planeNearbyCheckedAt = 0;
 // z nastavení v té chvíli. Vrátí se při odchodu z obrazovky; UINT8_MAX = nic.
 uint8_t planeNearbySavedRange = UINT8_MAX;
 uint8_t planeNearbySavedConfiguredRange = UINT8_MAX;
+// Novinky z rodokmenu: do kdy drží svou obrazovku, nebo 0. Co se ukázalo
+// naposled a kdy, si hodiny pamatují v NVS, aby po restartu neotevřely totéž.
+unsigned long familyNewsHeldUntil = 0;
+unsigned long familyNewsCheckedAt = 0;
+int64_t familyNewsHeldSeen = 0;
+int64_t familyNewsAnnouncedSeen = 0;
+int64_t familyNewsOpenedAt = 0;
+bool familyNewsMemoryLoaded = false;
+bool familyNewsForced = false;
 // Přepnutí na radar kvůli bleskům v okruhu výstrahy.
 unsigned long lightningHeldUntil = 0;
 unsigned long lightningRaisedAt = 0;
@@ -643,6 +654,12 @@ void applyTrafficState(const ClockConfig &config) {
   applyTrafficState(config, clockDashboardTrafficVisible());
 }
 
+// Novinky z rodokmenu se stahují pořád, i se schovanou obrazovkou: otevírají ji.
+void applyFamilyNewsState(const ClockConfig &config) {
+  const bool available = clockConfigFamilyNewsAvailable(config);
+  familyNewsServiceSetActive(available, available ? config.familyNews.url : "");
+}
+
 // Ovládání čte stav z HA jen tehdy, když je obrazovka vidět.
 void applyControlsState(const ClockConfig &config, bool visible) {
   const bool available = clockConfigControlsAvailable(config);
@@ -732,6 +749,7 @@ void applyPendingRuntimeConfiguration() {
   applySatellitesState(dashboardConfigBuffer);
   applyTrafficState(dashboardConfigBuffer);
   applyControlsState(dashboardConfigBuffer);
+  applyFamilyNewsState(dashboardConfigBuffer);
   applyRainAlertState(dashboardConfigBuffer);
   applyWarningState(dashboardConfigBuffer);
   applyPushAlertsState(dashboardConfigBuffer);
@@ -1225,6 +1243,12 @@ void handleControlsVisibility(bool visible) {
   applyControlsState(loopConfigSnapshot(), visible);
 }
 
+void handleFamilyNewsVisibility(bool visible) {
+  displayModeStartedAt = millis();
+  automaticRotationPaused = false;
+  if (visible) familyNewsServiceRefreshIfOld();
+}
+
 void handleRadarRangeChange(int8_t direction) {
   // Řada rozsahů patří desce (Board.h); 7" vynechává 200 km.
   const uint16_t *RADAR_RADII = BOARD_PROFILE.radarRanges;
@@ -1330,6 +1354,7 @@ constexpr uint8_t ROTATION_SCREEN_SCHOOL = CLOCK_SCREEN_SCHOOL;
 constexpr uint8_t ROTATION_SCREEN_SATELLITES = CLOCK_SCREEN_SATELLITES;
 constexpr uint8_t ROTATION_SCREEN_TRAFFIC = CLOCK_SCREEN_TRAFFIC;
 constexpr uint8_t ROTATION_SCREEN_CONTROLS = CLOCK_SCREEN_CONTROLS;
+constexpr uint8_t ROTATION_SCREEN_FAMILY_NEWS = CLOCK_SCREEN_FAMILY_NEWS;
 constexpr uint8_t ROTATION_SCREEN_SETTINGS = CLOCK_SCREEN_ORDER_COUNT;
 constexpr uint8_t ROTATION_SCREEN_COUNT = CLOCK_SCREEN_ORDER_COUNT + 1;
 
@@ -1359,6 +1384,7 @@ uint8_t activeRotationScreen() {
   if (clockDashboardSatellitesVisible()) return ROTATION_SCREEN_SATELLITES;
   if (clockDashboardTrafficVisible()) return ROTATION_SCREEN_TRAFFIC;
   if (clockDashboardControlsVisible()) return ROTATION_SCREEN_CONTROLS;
+  if (clockDashboardFamilyNewsVisible()) return ROTATION_SCREEN_FAMILY_NEWS;
   return ROTATION_SCREEN_CLOCK;
 }
 
@@ -1400,6 +1426,9 @@ void showRotationScreen(uint8_t screen) {
     case ROTATION_SCREEN_CONTROLS:
       clockDashboardSetControlsVisible(true);
       break;
+    case ROTATION_SCREEN_FAMILY_NEWS:
+      clockDashboardSetFamilyNewsVisible(true);
+      break;
     default:
       // Všechny překryvné stránky se skrývají stejnou cestou zpět na ciferník.
       clockDashboardSetRadarVisible(false);
@@ -1412,6 +1441,7 @@ void showRotationScreen(uint8_t screen) {
       clockDashboardSetSatellitesVisible(false);
       clockDashboardSetTrafficVisible(false);
       clockDashboardSetControlsVisible(false);
+      clockDashboardSetFamilyNewsVisible(false);
       break;
   }
 }
@@ -1449,6 +1479,20 @@ bool planeNearbyHolding() {
          static_cast<long>(millis() - planeNearbyHeldUntil) < 0;
 }
 
+bool familyNewsHolding() {
+  return familyNewsHeldUntil != 0 &&
+         static_cast<long>(millis() - familyNewsHeldUntil) < 0;
+}
+
+// Dotyk během držení novinek: někdo čte, takže se doba počítá znovu.
+void extendFamilyNewsHold() {
+  if (!familyNewsHolding()) return;
+  familyNewsHeldUntil =
+      millis() +
+      std::max<unsigned long>(1, loopConfigSnapshot().familyNews.holdSeconds) * 1000UL;
+  if (familyNewsHeldUntil == 0) familyNewsHeldUntil = 1;
+}
+
 // Prst během držení letadla poblíž: kdo sáhne na displej, chce zůstat. Návrat
 // se zruší a počítá se to jako ruční přepnutí, takže ani plán hodiny hned
 // nestrhne jinam.
@@ -1464,9 +1508,10 @@ void cancelPlaneNearbyHold() {
 }
 
 // Drží teď obrazovku některé upozornění (déšť, výstraha, blesky, polární záře,
-// letadlo poblíž)?
+// letadlo poblíž, novinky z rodokmenu)?
 bool alertHolding() {
-  return radarAlertHolding() || auroraHolding() || planeNearbyHolding();
+  return radarAlertHolding() || auroraHolding() || planeNearbyHolding() ||
+         familyNewsHolding();
 }
 
 // Obrazovka, kterou něco drží, nebo CLOCK_SCREEN_ORDER_UNUSED. Upozornění na
@@ -1474,6 +1519,7 @@ bool alertHolding() {
 uint8_t heldScreen() {
   if (radarAlertHolding()) return static_cast<uint8_t>(CLOCK_SCREEN_RADAR);
   if (planeNearbyHolding()) return static_cast<uint8_t>(CLOCK_SCREEN_PLANES);
+  if (familyNewsHolding()) return static_cast<uint8_t>(CLOCK_SCREEN_FAMILY_NEWS);
   if (auroraHolding()) return static_cast<uint8_t>(CLOCK_SCREEN_SATELLITES);
   return scheduleHeldScreen;
 }
@@ -1500,6 +1546,8 @@ bool rotationScreenAvailable(const ClockConfig &config, uint8_t screen) {
       return clockConfigTrafficAvailable(config);
     case ROTATION_SCREEN_CONTROLS:
       return clockConfigControlsAvailable(config);
+    case ROTATION_SCREEN_FAMILY_NEWS:
+      return clockConfigFamilyNewsAvailable(config);
     default: return true;
   }
 }
@@ -1536,6 +1584,9 @@ bool rotationScreenEnabled(const ClockConfig &config, uint8_t screen) {
     case ROTATION_SCREEN_CONTROLS:
       return clockConfigControlsAvailable(config) &&
              config.controls.automaticRotation;
+    case ROTATION_SCREEN_FAMILY_NEWS:
+      return clockConfigFamilyNewsAvailable(config) &&
+             config.familyNews.automaticRotation;
     case ROTATION_SCREEN_SETTINGS:
       return false;
     default: return true;
@@ -1596,6 +1647,8 @@ bool rotationScreenReady(const ClockConfig &config, uint8_t screen) {
     // Mapa se po otevření nakreslí hned z dat v paměti; stačí, že nějaká jsou.
     return trafficServiceHasData();
   }
+  if (screen == ROTATION_SCREEN_FAMILY_NEWS)
+    return clockDashboardFamilyNewsHasRows();
   if (screen == ROTATION_SCREEN_PLANES) {
     // Prázdná obloha je platný stav, takže se čeká jen na první vykreslený
     // snímek - ne na to, až nějaké letadlo přiletí. Snímek samotný tu být
@@ -1632,6 +1685,9 @@ unsigned long rotationDurationMs(const ClockConfig &config, uint8_t screen) {
       return static_cast<unsigned long>(config.traffic.displaySeconds) * 1000UL;
     case ROTATION_SCREEN_CONTROLS:
       return static_cast<unsigned long>(config.controls.displaySeconds) * 1000UL;
+    case ROTATION_SCREEN_FAMILY_NEWS:
+      return static_cast<unsigned long>(config.familyNews.displaySeconds) *
+             1000UL;
     default:
       return static_cast<unsigned long>(config.clockDisplaySeconds) * 1000UL;
   }
@@ -1649,13 +1705,15 @@ void maintainAutomaticScreenRotation() {
       rotationScreenEnabled(config, ROTATION_SCREEN_SCHOOL) ||
       rotationScreenEnabled(config, ROTATION_SCREEN_SATELLITES) ||
       rotationScreenEnabled(config, ROTATION_SCREEN_TRAFFIC) ||
-      rotationScreenEnabled(config, ROTATION_SCREEN_CONTROLS);
+      rotationScreenEnabled(config, ROTATION_SCREEN_CONTROLS) ||
+      rotationScreenEnabled(config, ROTATION_SCREEN_FAMILY_NEWS);
   // Okno plánu i upozornění na déšť drží svou obrazovku; střídání se rozběhne
   // až po nich. Stejně tak rozečtený detail zprávy.
   const bool allowed = anyRotation && WiFi.status() == WL_CONNECTED &&
                        timeWasSynchronized && !displayForcedOff &&
                        clockDashboardAutomaticRotationAllowed() &&
                        !clockDashboardRssDetailOpen() &&
+                       !clockDashboardFamilyNewsDetailOpen() &&
                        heldScreen() == CLOCK_SCREEN_ORDER_UNUSED;
   if (!allowed) {
     automaticRotationPaused = true;
@@ -1762,8 +1820,15 @@ bool dismissNotificationFromWeb() {
   return clockDashboardHideNotification();
 }
 
+void dismissFamilyNews();
+
 // Klepnutí v souřadnicích jeviště, od prstu i z USB příkazu TAP.
 void handleShortTap(int16_t x, int16_t y) {
+  if (familyNewsHolding() && clockDashboardFamilyNewsOkTap(x, y)) {
+    dismissFamilyNews();
+    return;
+  }
+  extendFamilyNewsHold();
 #if HODINY_BOARD_LCD7
   // Tečka vpravo nahoře přepne rovnou na svou obrazovku; počítá se jako
   // ruční přepnutí, stejně jako z webu.
@@ -1824,7 +1889,10 @@ void maintainDisplayGestures() {
     }
   }
   const int8_t rangeSwipeDirection = displayDriverTakeRangeSwipe();
-  if (rangeSwipeDirection != 0) cancelPlaneNearbyHold();
+  if (rangeSwipeDirection != 0) {
+    cancelPlaneNearbyHold();
+    extendFamilyNewsHold();
+  }
   if (rangeSwipeDirection != 0 && clockDashboardAutomaticRotationAllowed()) {
 #if HODINY_BOARD_LCD7
     const bool lcd7Swipe = clockDashboardLcd7Swipe(rangeSwipeDirection);
@@ -1836,6 +1904,8 @@ void maintainDisplayGestures() {
     } else if (clockDashboardSwipeValues() || clockDashboardSwipeSchool() ||
         clockDashboardSwipeRss() ||
         clockDashboardSwipeForecast(rangeSwipeDirection)) {
+      displayModeStartedAt = millis();
+    } else if (clockDashboardSwipeFamilyNews(rangeSwipeDirection)) {
       displayModeStartedAt = millis();
     } else if (clockDashboardSwipeTraffic(rangeSwipeDirection)) {
       // Stránku přepíná obrazovka sama; služba kreslí mapu dál.
@@ -1964,6 +2034,14 @@ void rememberAlertReturnScreen() {
   if (planeNearbyHolding()) {
     planeNearbyHeldUntil = 0;
     planeRadarServiceEndNearby();
+    alertReturnFrom = ROTATION_SCREEN_RADAR;
+    return;
+  }
+  // Totéž s novinkami z rodokmenu. Nezapíšou se jako ukázané, takže se po
+  // upozornění otevřou znovu.
+  if (familyNewsHolding()) {
+    familyNewsHeldUntil = 0;
+    familyNewsHeldSeen = 0;
     alertReturnFrom = ROTATION_SCREEN_RADAR;
     return;
   }
@@ -2232,8 +2310,8 @@ void maintainAuroraAlert() {
           static_cast<unsigned long>(config.nightSky.cooldownMinutes) * 60000UL)
     return;
   // Déšť, výstraha a blesky mají přednost; obloha počká, až radar pustí.
-  // Stejně tak počká na konec krátkého držení letadla poblíž.
-  if (radarAlertHolding() || planeNearbyHolding()) return;
+  // Stejně tak počká na konec krátkého držení letadla poblíž a novinek.
+  if (radarAlertHolding() || planeNearbyHolding() || familyNewsHolding()) return;
   if (clockDashboardSettingsVisible()) return;
   if (!switchToScreen(config, CLOCK_SCREEN_SATELLITES)) return;
   clockDashboardSetSatellitesSkyPage(true);
@@ -2648,12 +2726,188 @@ void maintainPlaneNearby() {
   if (planeNearbyHeldUntil == 0) planeNearbyHeldUntil = 1;
 }
 
+constexpr unsigned long FAMILY_NEWS_CHECK_MS = 5000;
+
+void loadFamilyNewsMemory() {
+  if (familyNewsMemoryLoaded) return;
+  familyNewsMemoryLoaded = true;
+  Preferences preferences;
+  if (!preferences.begin("family-news", true)) return;
+  familyNewsAnnouncedSeen = preferences.getLong64("seen", 0);
+  familyNewsOpenedAt = preferences.getLong64("opened", 0);
+  preferences.end();
+}
+
+// Smí se volat jen ze smyčky: zápis do NVS z úlohy se zásobníkem v PSRAM desku
+// shodí.
+void rememberFamilyNewsShown(int64_t seen, int64_t openedAt) {
+  if (seen <= familyNewsAnnouncedSeen && openedAt == familyNewsOpenedAt) return;
+  familyNewsAnnouncedSeen = std::max(seen, familyNewsAnnouncedSeen);
+  familyNewsOpenedAt = openedAt;
+  Preferences preferences;
+  if (!preferences.begin("family-news", false)) return;
+  preferences.putLong64("seen", familyNewsAnnouncedSeen);
+  preferences.putLong64("opened", familyNewsOpenedAt);
+  preferences.end();
+}
+
+// Držení skončilo a novinky jsou ukázané: samy se už neotevřou ani po
+// restartu. Vynucené otevření z USB se nezapisuje.
+void finishFamilyNewsHold() {
+  familyNewsHeldUntil = 0;
+  if (familyNewsHeldSeen > 0)
+    rememberFamilyNewsShown(familyNewsHeldSeen, static_cast<int64_t>(time(nullptr)));
+  familyNewsHeldSeen = 0;
+  displayModeStartedAt = millis();
+  scheduleCheckPending = true;
+}
+
+struct FamilyNewsSeen {
+  uint8_t mask;
+  bool importantOnly;
+  int64_t newest;
+  int64_t newestOfAll;
+};
+
+// Novinky z rodokmenu: přijdou-li nové, hodiny na chvíli otevřou obrazovku
+// Rodokmen a po nastavené době, nebo po klepnutí na OK, se vrátí tam, odkud
+// přišly. Přednost má radar; když držení přeruší, novinky se otevřou znovu.
+void maintainFamilyNewsAlert() {
+  const ClockConfig &config = loopConfigSnapshot();
+  const ClockFamilyNewsConfig &family = config.familyNews;
+  const unsigned long now = millis();
+  const bool available = clockConfigFamilyNewsAvailable(config);
+  if (familyNewsHeldUntil != 0) {
+    if (!available || activeRotationScreen() != ROTATION_SCREEN_FAMILY_NEWS) {
+      // Odešlo se jinam gestem, z webu nebo plánem: nikam se nevrací.
+      finishFamilyNewsHold();
+      alertReturnScreen = CLOCK_SCREEN_ORDER_UNUSED;
+      alertReturnFrom = ROTATION_SCREEN_RADAR;
+    } else if (static_cast<long>(now - familyNewsHeldUntil) >= 0) {
+      finishFamilyNewsHold();
+      alertReturnPending = true;
+    }
+    clockDashboardSetFamilyNewsHeld(familyNewsHeldUntil != 0);
+    return;
+  }
+  // Držení mohl ukončit i radar (rememberAlertReturnScreen).
+  clockDashboardSetFamilyNewsHeld(false);
+  if (!available || (!family.autoOpen && !familyNewsForced)) return;
+  if (!familyNewsForced && now - familyNewsCheckedAt < FAMILY_NEWS_CHECK_MS) return;
+  familyNewsCheckedAt = now;
+  if (!timeWasSynchronized || displayForcedOff || firmwareUpdateDisplayRequested ||
+      !clockDashboardManualScreenChangeAllowed() || clockDashboardSettingsVisible() ||
+      clockDashboardNotificationVisible() || alertHolding() || alertReturnPending ||
+      !clockDashboardFamilyNewsHasRows())
+    return;
+
+  FamilyNewsSeen seen = {family.trees, family.importantOnly, 0, 0};
+  if (!familyNewsServiceVisit(
+          [](const FamilyNewsData &data, void *context) {
+            FamilyNewsSeen &result = *static_cast<FamilyNewsSeen *>(context);
+            result.newest =
+                familyNewsNewestSeen(data, result.mask, result.importantOnly);
+            result.newestOfAll = familyNewsNewestSeen(data, UINT8_MAX, false);
+          },
+          &seen))
+    return;
+  loadFamilyNewsMemory();
+  const int64_t wallClock = static_cast<int64_t>(time(nullptr));
+  if (!familyNewsForced) {
+    if (familyNewsAnnouncedSeen == 0) {
+      // Úplně poprvé: co už na serveru je, není novinka.
+      rememberFamilyNewsShown(seen.newestOfAll > 0 ? seen.newestOfAll : wallClock, 0);
+      return;
+    }
+    if (family.quietAtNight && clockDashboardNightModeEnabled()) return;
+    const time_t current = static_cast<time_t>(wallClock);
+    const time_t opened = static_cast<time_t>(familyNewsOpenedAt);
+    struct tm today = {};
+    struct tm openedDay = {};
+    localtime_r(&current, &today);
+    localtime_r(&opened, &openedDay);
+    FamilyNewsOpenCheck check;
+    check.daily = family.openMode == CLOCK_FAMILY_NEWS_OPEN_DAILY;
+    check.minIntervalHours = family.minIntervalHours;
+    check.dailyMinute = family.dailyMinute;
+    check.newestSeen = seen.newest;
+    check.announcedSeen = familyNewsAnnouncedSeen;
+    check.openedAt = familyNewsOpenedAt;
+    check.now = wallClock;
+    check.minuteOfDay = static_cast<uint16_t>(today.tm_hour * 60 + today.tm_min);
+    check.openedToday = familyNewsOpenedAt > 0 &&
+                        today.tm_year == openedDay.tm_year &&
+                        today.tm_yday == openedDay.tm_yday;
+    if (!familyNewsShouldOpen(check)) return;
+  }
+  const uint8_t current = activeRotationScreen();
+  if (current == ROTATION_SCREEN_FAMILY_NEWS && !familyNewsForced &&
+      !family.automaticRotation) {
+    // Obrazovku si někdo otevřel sám a novinky na ní vidí.
+    rememberFamilyNewsShown(seen.newest, wallClock);
+    return;
+  }
+  if (current != ROTATION_SCREEN_FAMILY_NEWS &&
+      !switchToScreen(config, ROTATION_SCREEN_FAMILY_NEWS))
+    return;
+  // Přivedlo-li sem střídání, drží se na místě a pak se střídá dál.
+  alertReturnScreen = current == ROTATION_SCREEN_FAMILY_NEWS
+                          ? CLOCK_SCREEN_ORDER_UNUSED
+                          : current;
+  alertReturnFrom = ROTATION_SCREEN_FAMILY_NEWS;
+  familyNewsHeldSeen = familyNewsForced ? 0 : seen.newest;
+  familyNewsForced = false;
+  familyNewsHeldUntil = now + std::max<unsigned long>(1, family.holdSeconds) * 1000UL;
+  if (familyNewsHeldUntil == 0) familyNewsHeldUntil = 1;
+  clockDashboardSetFamilyNewsHeld(true);
+}
+
+// Klepnutí na OK: hned zpátky. Kdo přišel ze střídání nebo po startu, nemá se
+// kam vrátit, a dostane hodiny.
+void dismissFamilyNews() {
+  finishFamilyNewsHold();
+  if (alertReturnScreen == CLOCK_SCREEN_ORDER_UNUSED)
+    alertReturnScreen = ROTATION_SCREEN_CLOCK;
+  alertReturnFrom = ROTATION_SCREEN_FAMILY_NEWS;
+  alertReturnPending = true;
+  clockDashboardSetFamilyNewsHeld(false);
+}
+
+// Předá obrazovce novinky, když se změní data, výběr stromů nebo jazyk, a
+// jednou za čtvrt hodiny kvůli půlnoci a stáří novinek.
+void maintainFamilyNewsDisplay() {
+  const ClockConfig &config = loopConfigSnapshot();
+  if (!clockConfigFamilyNewsAvailable(config)) return;
+  clockDashboardMaintainFamilyNews();
+  FamilyNewsStatus status;
+  familyNewsServiceStatus(status);
+  static uint32_t shownGeneration = UINT32_MAX;
+  static uint32_t shownVariant = UINT32_MAX;
+  const uint32_t variant = static_cast<uint32_t>(time(nullptr) / 900) * 16U +
+                           (config.language == CLOCK_LANGUAGE_ENGLISH ? 8U : 0U) +
+                           (config.familyNews.trees & 7U);
+  if (status.generation == shownGeneration && variant == shownVariant) return;
+  if (status.ready) {
+    uint8_t trees = config.familyNews.trees;
+    if (!familyNewsServiceVisit(
+            [](const FamilyNewsData &data, void *context) {
+              clockDashboardSetFamilyNews(data, *static_cast<uint8_t *>(context));
+            },
+            &trees))
+      return;
+  } else {
+    clockDashboardSetFamilyNewsMessage(status.message);
+  }
+  shownGeneration = status.generation;
+  shownVariant = variant;
+}
+
 // Do kdy drží obrazovku upozornění, které drží nejdéle; 0 = žádné.
 unsigned long alertHoldRemainingMs(unsigned long now) {
   unsigned long longest = 0;
   const unsigned long holds[] = {rainAlertHeldUntil, warningHeldUntil,
                                  lightningHeldUntil, auroraHeldUntil,
-                                 planeNearbyHeldUntil};
+                                 planeNearbyHeldUntil, familyNewsHeldUntil};
   for (const unsigned long until : holds) {
     if (until == 0 || static_cast<long>(now - until) >= 0) continue;
     if (until - now > longest) longest = until - now;
@@ -2718,6 +2972,9 @@ bool screenSource(const ClockConfig &config, uint8_t screen,
       source = ClockSource::Satellites;
       return true;
     case ROTATION_SCREEN_TRAFFIC: source = ClockSource::Traffic; return true;
+    case ROTATION_SCREEN_FAMILY_NEWS:
+      source = ClockSource::FamilyNews;
+      return true;
     default: return false;
   }
 }
@@ -3266,6 +3523,20 @@ void handleUsbCommands() {
         clockDashboardSetTrafficVisible(true);
         applyTrafficState(runtimeConfig, true);
         Serial.println("TRAFFIC_SHOWN");
+      } else if (usbCommand == "FAMILYSHOW" && !screenshotTransferActive) {
+        clockDashboardSetFamilyNewsVisible(true);
+        Serial.println("FAMILY_SHOWN");
+      } else if (usbCommand == "RAINALERT" && !screenshotTransferActive) {
+        // Přepnutí na radar na 15 s, jako by se blížil déšť: zkouška přednosti
+        // před letadlem poblíž a novinkami z rodokmenu.
+        rememberAlertReturnScreen();
+        const bool shown = switchToScreen(loopConfigSnapshot(), CLOCK_SCREEN_RADAR);
+        if (shown) rainAlertHeldUntil = millis() + 15000UL;
+        Serial.println(shown ? "RAIN_ALERT_FORCED" : "RAIN_ALERT_REJECTED");
+      } else if (usbCommand == "FAMILYALERT" && !screenshotTransferActive) {
+        // Otevře novinky, jako by právě přišly; nic se o tom nezapíše.
+        familyNewsForced = true;
+        Serial.println("FAMILY_ALERT_FORCED");
       } else if (usbCommand == "CONTROLSSHOW" && !screenshotTransferActive) {
         clockDashboardSetControlsVisible(true);
         applyControlsState(runtimeConfig, true);
@@ -3468,6 +3739,7 @@ void maintainNetworkTime() {
     applySatellitesState(config);
     applyTrafficState(config);
     applyControlsState(config);
+    applyFamilyNewsState(config);
 #if !FIRMWARE_RELEASE
     Serial.println("NTP synchronizovano");
 #endif
@@ -3594,6 +3866,7 @@ void handleFirmwareUpdateLifecycle(bool updating) {
     satelliteServicePrepareForFirmwareUpdate();
     trafficServicePrepareForFirmwareUpdate();
     homeControlServicePrepareForFirmwareUpdate();
+    familyNewsServicePrepareForFirmwareUpdate();
     lightningServicePrepareForFirmwareUpdate();
     rainAlertServicePrepareForFirmwareUpdate();
     weatherWarningServicePrepareForFirmwareUpdate();
@@ -3612,6 +3885,8 @@ void handleFirmwareUpdateLifecycle(bool updating) {
     applyTrafficState(loopConfigSnapshot());
     homeControlServiceBegin();
     applyControlsState(loopConfigSnapshot());
+    familyNewsServiceBegin();
+    applyFamilyNewsState(loopConfigSnapshot());
     // Ze stejného důvodu jako u letadel a družic: příprava na aktualizaci
     // úlohu zastavila a po přerušené aktualizaci by mlčela až do restartu.
     rainAlertServiceBegin();
@@ -5322,6 +5597,7 @@ void setup() {
   clockDashboardSetSatellitesVisibilityCallback(handleSatellitesVisibility);
   clockDashboardSetTrafficVisibilityCallback(handleTrafficVisibility);
   clockDashboardSetControlsVisibilityCallback(handleControlsVisibility);
+  clockDashboardSetFamilyNewsVisibilityCallback(handleFamilyNewsVisibility);
   clockDashboardSetWebPasswordResetCallback(configurationWebClearPassword);
   clockDashboardApplyConfiguration(runtimeConfig);
   memoryCensusCheckpoint("dashboard");
@@ -5349,6 +5625,8 @@ void setup() {
   satelliteServiceBegin();
   trafficServiceBegin();
   homeControlServiceBegin();
+  familyNewsServiceBegin();
+  applyFamilyNewsState(runtimeConfig);
   lightningServiceBegin();
   rainAlertServiceBegin();
   applyRainAlertState(runtimeConfig);
@@ -5478,6 +5756,7 @@ void loop() {
   maintainSatellitesDisplay();
   maintainTrafficDisplay();
   clockDashboardMaintainControls();
+  maintainFamilyNewsDisplay();
   maintainRssDisplay();
   maintainAgendaDisplay();
   maintainSchoolDisplay();
@@ -5488,6 +5767,7 @@ void loop() {
   maintainWeatherWarnings();
   maintainLightningAlert();
   maintainPlaneNearby();
+  maintainFamilyNewsAlert();
   maintainAlertReturn();
   maintainNightDisplay();
   maintainSourceStatus();

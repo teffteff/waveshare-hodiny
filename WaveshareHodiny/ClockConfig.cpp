@@ -449,6 +449,7 @@ void terminateConfigTexts(ClockConfig &config) {
   terminateText(config.lightning.url);
   terminateText(config.school.url);
   terminateText(config.satellites.url);
+  terminateText(config.familyNews.url);
 }
 
 // Schéma 59: ciferníky. Mimo rozsah vrací výchozí hodnotu, přepínače zůstávají,
@@ -609,6 +610,18 @@ void normalizeConfig(ClockConfig &config) {
       constrain(config.traffic.displaySeconds, 10, 3600);
   config.controls.displaySeconds =
       constrain(config.controls.displaySeconds, 10, 3600);
+  config.familyNews.displaySeconds =
+      constrain(config.familyNews.displaySeconds, 10, 3600);
+  config.familyNews.trees &= CLOCK_FAMILY_NEWS_ALL_TREES;
+  if (config.familyNews.openMode > CLOCK_FAMILY_NEWS_OPEN_DAILY)
+    config.familyNews.openMode = CLOCK_FAMILY_NEWS_OPEN_SOON;
+  if (config.familyNews.minIntervalHours > CLOCK_FAMILY_NEWS_MAX_INTERVAL_HOURS)
+    config.familyNews.minIntervalHours = CLOCK_FAMILY_NEWS_MAX_INTERVAL_HOURS;
+  if (config.familyNews.dailyMinute >= 24 * 60)
+    config.familyNews.dailyMinute = 18 * 60;
+  config.familyNews.holdSeconds = constrain(
+      config.familyNews.holdSeconds, CLOCK_FAMILY_NEWS_MIN_HOLD_SECONDS,
+      CLOCK_FAMILY_NEWS_MAX_HOLD_SECONDS);
   clockConfigNormalizeScreenSchedule(config.screenSchedule);
   // Bez adresy serveru se upozornění na déšť nedá zapnout: předpověď nemá
   // odkud vzít. Stejně jako u blesků.
@@ -851,6 +864,11 @@ bool clockConfigControlsAvailable(const ClockConfig &config) {
   return config.controls.enabled && config.controls.label[0] != '\0' &&
          config.homeAssistantUrl[0] != '\0' &&
          config.homeAssistantToken[0] != '\0';
+}
+
+bool clockConfigFamilyNewsAvailable(const ClockConfig &config) {
+  return config.familyNews.enabled && config.familyNews.url[0] != '\0' &&
+         (config.familyNews.trees & CLOCK_FAMILY_NEWS_ALL_TREES) != 0;
 }
 
 bool clockConfigNightSkyAvailable(const ClockConfig &config) {
@@ -1169,6 +1187,13 @@ struct ConfigRecordV40 {
   uint32_t checksum;
 };
 
+struct ConfigRecordV59 {
+  uint32_t magic;
+  uint32_t schemaVersion;
+  uint8_t config[CLOCK_CONFIG_SCHEMA_59_SIZE];
+  uint32_t checksum;
+};
+
 struct ConfigRecordV58 {
   uint32_t magic;
   uint32_t schemaVersion;
@@ -1281,6 +1306,7 @@ enum class ConfigRecordDecode { Invalid, Current, Migrated };
 
 bool supportedRecordSize(size_t storedSize) {
   return storedSize == sizeof(ConfigRecord) ||
+         storedSize == sizeof(ConfigRecordV59) ||
          storedSize == sizeof(ConfigRecordV58) ||
          storedSize == sizeof(ConfigRecordV57) ||
          storedSize == sizeof(ConfigRecordV56) ||
@@ -1331,6 +1357,24 @@ ConfigRecordDecode decodeConfigRecord(const ConfigRecord &record,
     config = record.config;
     normalizeConfig(config);
     return ConfigRecordDecode::Current;
+  }
+
+  // Schéma 59 je přesnou předponou schématu 60; novinky z rodokmenu si po
+  // zkopírování podrží výchozí hodnoty, tedy vypnuté a bez adresy.
+  const ConfigRecordV59 &legacyV59 =
+      *reinterpret_cast<const ConfigRecordV59 *>(&record);
+  uint32_t embeddedSchemaV59 = 0;
+  if (readComplete && storedSize == sizeof(legacyV59))
+    memcpy(&embeddedSchemaV59, legacyV59.config, sizeof(embeddedSchemaV59));
+  if (readComplete && storedSize == sizeof(legacyV59) &&
+      legacyV59.magic == CONFIG_MAGIC && legacyV59.schemaVersion == 59 &&
+      embeddedSchemaV59 == 59 &&
+      legacyV59.checksum ==
+          bytesChecksum(legacyV59.config, sizeof(legacyV59.config))) {
+    memcpy(&config, legacyV59.config, sizeof(legacyV59.config));
+    config.schemaVersion = CLOCK_CONFIG_SCHEMA_VERSION;
+    normalizeConfig(config);
+    return ConfigRecordDecode::Migrated;
   }
 
   // Schéma 58 je přesnou předponou schématu 59; ciferníky si po zkopírování

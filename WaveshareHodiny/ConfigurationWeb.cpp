@@ -3,6 +3,7 @@
 #include "MemTrace.h"
 
 #include "ConfigurationForm.h"
+#include "FamilyNewsService.h"
 
 #include <HTTPClient.h>
 #include <WebServer.h>
@@ -1957,6 +1958,44 @@ void handleGetConfig() {
   result += config.controls.displaySeconds;
   result += F(",\"controlsAutomaticRotation\":");
   result += config.controls.automaticRotation ? F("true") : F("false");
+  const ClockFamilyNewsConfig &family = config.familyNews;
+  result += F(",\"familyEnabled\":");
+  result += family.enabled ? F("true") : F("false");
+  result += F(",\"familyUrl\":\"");
+  result += jsonEscape(family.url);
+  result += F("\",\"familyDisplaySeconds\":");
+  result += family.displaySeconds;
+  result += F(",\"familyAutomaticRotation\":");
+  result += family.automaticRotation ? F("true") : F("false");
+  result += F(",\"familyTrees\":");
+  result += family.trees;
+  // Jména stromů zná server; dokud se nestáhla, pole je prázdné.
+  result += F(",\"familyTreeNames\":[");
+  familyNewsServiceVisit(
+      [](const FamilyNewsData &data, void *context) {
+        String &output = *static_cast<String *>(context);
+        for (uint8_t index = 0; index < data.treeCount; ++index) {
+          if (index > 0) output += ',';
+          output += '"';
+          output += jsonEscape(data.trees[index]);
+          output += '"';
+        }
+      },
+      &result);
+  result += F("],\"familyAutoOpen\":");
+  result += family.autoOpen ? F("true") : F("false");
+  result += F(",\"familyOpenMode\":");
+  result += family.openMode;
+  result += F(",\"familyMinIntervalHours\":");
+  result += family.minIntervalHours;
+  result += F(",\"familyDailyMinute\":");
+  result += family.dailyMinute;
+  result += F(",\"familyHoldSeconds\":");
+  result += family.holdSeconds;
+  result += F(",\"familyQuietAtNight\":");
+  result += family.quietAtNight ? F("true") : F("false");
+  result += F(",\"familyImportantOnly\":");
+  result += family.importantOnly ? F("true") : F("false");
   result += F(",\"agendaHiddenCalendars\":");
   result += config.agendaCalendars.hiddenMask;
   // Heslo samo se nevrací nikdy, stejně jako token Home Assistantu.
@@ -2964,6 +3003,74 @@ void handleSaveConfig() {
         static_cast<uint16_t>(controlsDisplaySeconds);
     config.controls.automaticRotation =
         server.arg("controlsAutomaticRotation") == "1";
+  }
+
+  if (server.hasArg("familyEnabled")) {
+    ClockFamilyNewsConfig family = config.familyNews;
+    String familyUrl = server.arg("familyUrl");
+    familyUrl.trim();
+    if (familyUrl.length() >= CLOCK_FAMILY_NEWS_URL_LENGTH) {
+      sendError(400, F("Adresa rodokmenu je příliš dlouhá."));
+      return;
+    }
+    if (!familyUrl.isEmpty() && !familyUrl.startsWith("http://") &&
+        !familyUrl.startsWith("https://")) {
+      sendError(400, F("Adresa rodokmenu musí začínat http:// nebo https://."));
+      return;
+    }
+    if (familyUrl.startsWith("http://") &&
+        clockConfigUrlHasCredentials(familyUrl.c_str())) {
+      sendError(400, F("Adresa rodokmenu s heslem musí začínat https://."));
+      return;
+    }
+    family.enabled = server.arg("familyEnabled") == "1";
+    if (family.enabled && familyUrl.isEmpty()) {
+      sendError(400, F("Pro zapnutou obrazovku Rodokmen doplň adresu."));
+      return;
+    }
+    family.trees = (server.arg("familyTree1") == "1" ? 1 : 0) |
+                   (server.arg("familyTree2") == "1" ? 2 : 0);
+    if (family.enabled && family.trees == 0) {
+      sendError(400, F("Vyber aspoň jeden rodokmen."));
+      return;
+    }
+    const int familyDisplaySeconds = server.arg("familyDisplaySeconds").toInt();
+    if (familyDisplaySeconds < 10 || familyDisplaySeconds > 3600) {
+      sendError(400,
+                F("Doba zobrazení rodokmenu musí být od 10 do 3600 sekund."));
+      return;
+    }
+    const int familyHoldSeconds = server.arg("familyHoldSeconds").toInt();
+    if (familyHoldSeconds < CLOCK_FAMILY_NEWS_MIN_HOLD_SECONDS ||
+        familyHoldSeconds > CLOCK_FAMILY_NEWS_MAX_HOLD_SECONDS) {
+      sendError(400, F("Doba automatického otevření rodokmenu musí být od 10 "
+                       "do 3600 sekund."));
+      return;
+    }
+    const int familyInterval = server.arg("familyMinIntervalHours").toInt();
+    if (familyInterval < 0 ||
+        familyInterval > CLOCK_FAMILY_NEWS_MAX_INTERVAL_HOURS) {
+      sendError(400, F("Odstup otevření rodokmenu musí být od 0 do 24 hodin."));
+      return;
+    }
+    const int familyMinute = server.arg("familyDailyMinute").toInt();
+    if (familyMinute < 0 || familyMinute >= 24 * 60) {
+      sendError(400, F("Čas otevření rodokmenu není platný."));
+      return;
+    }
+    clockConfigCopy(family.url, sizeof(family.url), familyUrl);
+    family.displaySeconds = static_cast<uint16_t>(familyDisplaySeconds);
+    family.automaticRotation = server.arg("familyAutomaticRotation") == "1";
+    family.autoOpen = server.arg("familyAutoOpen") == "1";
+    family.openMode = server.arg("familyOpenMode") == "1"
+                          ? CLOCK_FAMILY_NEWS_OPEN_DAILY
+                          : CLOCK_FAMILY_NEWS_OPEN_SOON;
+    family.minIntervalHours = static_cast<uint8_t>(familyInterval);
+    family.dailyMinute = static_cast<uint16_t>(familyMinute);
+    family.holdSeconds = static_cast<uint16_t>(familyHoldSeconds);
+    family.quietAtNight = server.arg("familyQuietAtNight") == "1";
+    family.importantOnly = server.arg("familyImportantOnly") == "1";
+    config.familyNews = family;
   }
 
   if (server.hasArg("skyEnabled")) {

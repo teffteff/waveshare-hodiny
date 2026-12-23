@@ -134,6 +134,7 @@ run_test sky_render "$FIRMWARE_DIR/SkyRender.cpp" "$FIRMWARE_DIR/SkyCanvas.cpp" 
 TRAFFIC_FIXTURE="-DTRAFFIC_FIXTURE=\"$ROOT_DIR/tools/fixtures/doprava-hodiny.json\""
 # Totéž promítnuté pro obdélník 7" (&w=440&h=438&shape=rect, s "map").
 TRAFFIC_RECT_FIXTURE="-DTRAFFIC_RECT_FIXTURE=\"$ROOT_DIR/tools/fixtures/doprava-hodiny-rect.json\""
+run_test family_news_feed "$FIRMWARE_DIR/FamilyNewsFeed.cpp" "$FIRMWARE_DIR/JsonScan.cpp" || failures=$((failures + 1))
 run_test traffic_feed "$FIRMWARE_DIR/TrafficFeed.cpp" "$FIRMWARE_DIR/JsonScan.cpp" "$TRAFFIC_FIXTURE" "$TRAFFIC_RECT_FIXTURE" || failures=$((failures + 1))
 RADAR_BUNDLE_FIXTURE="-DRADAR_BUNDLE_FIXTURE=\"$ROOT_DIR/tools/fixtures/radar_bundle.bin\""
 run_test radar_bundle "$FIRMWARE_DIR/RadarBundle.cpp" "$RADAR_BUNDLE_FIXTURE" -lz || failures=$((failures + 1))

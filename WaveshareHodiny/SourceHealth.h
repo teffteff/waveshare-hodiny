@@ -31,6 +31,7 @@ enum class ClockSource : uint8_t {
   Rss,
   Agenda,
   Traffic,
+  FamilyNews,
   Count,
 };
 

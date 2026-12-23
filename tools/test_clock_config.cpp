@@ -972,8 +972,8 @@ void testScreenOrderRoundTripAndNormalization() {
   assert(clockConfigLoad(repaired));
   assert(repaired.screenOrder[0] == CLOCK_SCREEN_RSS);
   assert(repaired.screenOrder[1] == CLOCK_SCREEN_PLANES);
-  // Agenda, Slunce s Měsícem, škola, a ve druhém bloku družice, doprava
-  // a ovládání přežily z výchozího pořadí, takže se doplňuje až za ně; teprve
+  // Agenda, Slunce s Měsícem, škola, a ve druhém bloku družice, doprava,
+  // ovládání a rodokmen přežily z výchozího pořadí, takže se doplňuje až za ně; teprve
   // pak přijdou obrazovky, které v poli vůbec nebyly - i přes hranici bloků.
   assert(repaired.screenOrder[2] == CLOCK_SCREEN_AGENDA);
   assert(repaired.screenOrder[3] == CLOCK_SCREEN_SKY);
@@ -981,11 +981,12 @@ void testScreenOrderRoundTripAndNormalization() {
   assert(repaired.screenOrder[5] == CLOCK_SCREEN_SATELLITES);
   assert(repaired.screenOrder[6] == CLOCK_SCREEN_TRAFFIC);
   assert(repaired.screenOrder[7] == CLOCK_SCREEN_CONTROLS);
-  assert(repaired.screenOrderTail[0] == CLOCK_SCREEN_CLOCK);
-  assert(repaired.screenOrderTail[1] == CLOCK_SCREEN_RADAR);
-  assert(repaired.screenOrderTail[2] == CLOCK_SCREEN_FORECAST);
-  assert(clockConfigScreenAt(repaired, 10) == CLOCK_SCREEN_FORECAST);
-  assert(clockConfigScreenPosition(repaired, CLOCK_SCREEN_FORECAST) == 10);
+  assert(repaired.screenOrderTail[0] == CLOCK_SCREEN_FAMILY_NEWS);
+  assert(repaired.screenOrderTail[1] == CLOCK_SCREEN_CLOCK);
+  assert(repaired.screenOrderTail[2] == CLOCK_SCREEN_RADAR);
+  assert(repaired.screenOrderTail[3] == CLOCK_SCREEN_FORECAST);
+  assert(clockConfigScreenAt(repaired, 11) == CLOCK_SCREEN_FORECAST);
+  assert(clockConfigScreenPosition(repaired, CLOCK_SCREEN_FORECAST) == 11);
   for (size_t index = CLOCK_SCREEN_ORDER_COUNT;
        index < CLOCK_SCREEN_ORDER_CAPACITY; ++index) {
     assert(clockConfigScreenOrderSlot(repaired, index) ==
@@ -993,14 +994,15 @@ void testScreenOrderRoundTripAndNormalization() {
   }
 
   // Výchozí konfigurace má družice hned za školou, na začátku druhého bloku,
-  // a za nimi dopravu a ovládání.
+  // a za nimi dopravu, ovládání a rodokmen.
   ClockConfig defaults;
   clockConfigApplyDefaults(defaults);
   assert(defaults.screenOrder[7] == CLOCK_SCREEN_SCHOOL);
   assert(defaults.screenOrderTail[0] == CLOCK_SCREEN_SATELLITES);
   assert(defaults.screenOrderTail[1] == CLOCK_SCREEN_TRAFFIC);
   assert(defaults.screenOrderTail[2] == CLOCK_SCREEN_CONTROLS);
-  assert(defaults.screenOrderTail[3] == CLOCK_SCREEN_ORDER_UNUSED);
+  assert(defaults.screenOrderTail[3] == CLOCK_SCREEN_FAMILY_NEWS);
+  assert(defaults.screenOrderTail[4] == CLOCK_SCREEN_ORDER_UNUSED);
 }
 
 void testSecondValuePagePersistenceAndMigration() {
@@ -1827,6 +1829,62 @@ void testControlsPersistenceAndMigration() {
   assert(!clockConfigControlsAvailable(loaded));
 }
 
+void testFamilyNewsPersistenceAndMigration() {
+  hostPreferencesReset();
+  ClockConfig defaults;
+  clockConfigApplyDefaults(defaults);
+  assert(!defaults.familyNews.enabled && defaults.familyNews.autoOpen);
+  assert(defaults.familyNews.trees == CLOCK_FAMILY_NEWS_ALL_TREES);
+  assert(defaults.familyNews.openMode == CLOCK_FAMILY_NEWS_OPEN_SOON);
+  assert(!clockConfigFamilyNewsAvailable(defaults));
+
+  // Schéma 59 je předponou 60: ciferníky zůstanou, novinky jsou vypnuté
+  // s výchozími hodnotami a obrazovka přibude na konec vlastního pořadí.
+  ClockConfig source;
+  clockConfigApplyDefaults(source);
+  source.faces.forecastFanEnabled = true;
+  uint8_t order[CLOCK_SCREEN_ORDER_CAPACITY];
+  memset(order, CLOCK_SCREEN_ORDER_UNUSED, sizeof(order));
+  for (uint8_t index = 0; index < 11; ++index) order[index] = 10 - index;
+  clockConfigWriteScreenOrder(source, order);
+  memset(&source.familyNews, 0x5A, sizeof(source.familyNews));
+  seed(legacyRecord(source, 59, CLOCK_CONFIG_SCHEMA_59_SIZE));
+  ClockConfig migrated;
+  assert(clockConfigLoad(migrated));
+  assert(migrated.schemaVersion == CLOCK_CONFIG_SCHEMA_VERSION);
+  assert(migrated.faces.forecastFanEnabled);
+  assert(!migrated.familyNews.enabled && migrated.familyNews.url[0] == '\0');
+  assert(migrated.familyNews.autoOpen && migrated.familyNews.quietAtNight &&
+         migrated.familyNews.importantOnly);
+  assert(migrated.familyNews.holdSeconds == 60 &&
+         migrated.familyNews.minIntervalHours == 3);
+  for (uint8_t position = 0; position < 11; ++position)
+    assert(clockConfigScreenAt(migrated, position) == 10 - position);
+  assert(clockConfigScreenAt(migrated, 11) == CLOCK_SCREEN_FAMILY_NEWS);
+
+  migrated.familyNews.enabled = true;
+  assert(!clockConfigFamilyNewsAvailable(migrated));
+  strcpy(migrated.familyNews.url, "https://hodiny:x@example.net/rodokmen.json");
+  assert(clockConfigFamilyNewsAvailable(migrated));
+  migrated.familyNews.trees = 0xFE;
+  migrated.familyNews.openMode = 9;
+  migrated.familyNews.minIntervalHours = 200;
+  migrated.familyNews.dailyMinute = 5000;
+  migrated.familyNews.holdSeconds = 1;
+  migrated.familyNews.displaySeconds = 1;
+  assert(clockConfigSave(migrated));
+  ClockConfig loaded;
+  assert(clockConfigLoad(loaded));
+  assert(loaded.familyNews.enabled && loaded.familyNews.trees == 2);
+  assert(loaded.familyNews.openMode == CLOCK_FAMILY_NEWS_OPEN_SOON);
+  assert(loaded.familyNews.minIntervalHours == 24);
+  assert(loaded.familyNews.dailyMinute == 18 * 60);
+  assert(loaded.familyNews.holdSeconds == 10);
+  assert(loaded.familyNews.displaySeconds == 10);
+  loaded.familyNews.trees = 0;
+  assert(!clockConfigFamilyNewsAvailable(loaded));
+}
+
 void testTrafficPersistenceAndMigration() {
   hostPreferencesReset();
   ClockConfig defaults;
@@ -1866,9 +1924,10 @@ void testTrafficPersistenceAndMigration() {
   for (uint8_t position = 0; position < 9; ++position)
     assert(clockConfigScreenAt(migrated, position) == legacyOrder[position]);
   assert(clockConfigScreenAt(migrated, 9) == CLOCK_SCREEN_TRAFFIC);
-  // Za dopravou přibude Ovládání (schéma 56), pak rezerva.
+  // Za dopravou přibude Ovládání (schéma 56) a Rodokmen (60), pak rezerva.
   assert(clockConfigScreenAt(migrated, 10) == CLOCK_SCREEN_CONTROLS);
-  assert(clockConfigScreenOrderSlot(migrated, 11) == CLOCK_SCREEN_ORDER_UNUSED);
+  assert(clockConfigScreenAt(migrated, 11) == CLOCK_SCREEN_FAMILY_NEWS);
+  assert(clockConfigScreenOrderSlot(migrated, 12) == CLOCK_SCREEN_ORDER_UNUSED);
 
   migrated.traffic.enabled = true;
   migrated.traffic.automaticRotation = true;
@@ -2219,7 +2278,7 @@ void testFacesMigrationFromSchema58() {
   seed(legacyRecord(source, 58, CLOCK_CONFIG_SCHEMA_58_SIZE));
   ClockConfig migrated;
   assert(clockConfigLoad(migrated));
-  assert(migrated.schemaVersion == 59);
+  assert(migrated.schemaVersion == CLOCK_CONFIG_SCHEMA_VERSION);
   assert(migrated.dayBrightness == 44);
   assert(migrated.planesExtras.windowEnabled);
   assert(migrated.displayExtras.nightDisplayOff);
@@ -2234,7 +2293,7 @@ void testFacesMigrationFromSchema58() {
   assert(clockConfigSave(migrated));
   ClockConfig loaded;
   assert(clockConfigLoad(loaded));
-  assert(loaded.schemaVersion == 59);
+  assert(loaded.schemaVersion == CLOCK_CONFIG_SCHEMA_VERSION);
   assert(loaded.faces.forecastFanEnabled);
   assert(loaded.displayExtras.nightDisplayOff);
   assert(loaded.displayExtras.nightWakeSeconds == 75);
@@ -2336,6 +2395,7 @@ int main() {
   testRadarAlertsPersistenceAndMigration();
   testHistoryUrlPersistenceAndMigration();
   testTrafficPersistenceAndMigration();
+  testFamilyNewsPersistenceAndMigration();
   testControlsPersistenceAndMigration();
   testPlanesExtrasPersistenceAndMigration();
   testSlotBatteryPersistenceAndMigration();

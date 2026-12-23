@@ -96,6 +96,7 @@ const char *sourceHealthName(ClockSource source) {
     case ClockSource::Rss: return "rss";
     case ClockSource::Agenda: return "agenda";
     case ClockSource::Traffic: return "traffic";
+    case ClockSource::FamilyNews: return "family";
     case ClockSource::Count: break;
   }
   return "";
@@ -104,7 +105,7 @@ const char *sourceHealthName(ClockSource source) {
 #if defined(ESP_PLATFORM)
 namespace {
 
-// 13 x 16 bajtů interní RAM; zámek drží jen kopírování.
+// 14 x 16 bajtů interní RAM; zámek drží jen kopírování.
 SourceHealth sources[CLOCK_SOURCE_COUNT];
 portMUX_TYPE sourcesMux = portMUX_INITIALIZER_UNLOCKED;
 

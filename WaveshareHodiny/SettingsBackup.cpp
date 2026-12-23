@@ -272,6 +272,8 @@ constexpr ConfigField CONFIG_FIELDS[] = {
     CONFIG_FIELD(displayExtras, PART_DISPLAY),
     // Retro LCD a prstenec předpovědi jsou vzhled ciferníku (schéma 59).
     CONFIG_FIELD(faces, PART_DISPLAY),
+    // Adresa novinek z rodokmenu nese heslo stejně jako adresa dopravy.
+    CONFIG_FIELD(familyNews, PART_SCREENS),
 };
 #undef CONFIG_FIELD
 
@@ -288,8 +290,8 @@ constexpr bool configFieldsInOrder() {
 static_assert(CONFIG_FIELDS[0].offset == sizeof(uint32_t) && configFieldsInOrder(),
               "The part table must list ClockConfig fields in layout order.");
 // Poslední pole ClockConfig dorovnává koncová výplň na čtyři bajty.
-static_assert((offsetof(ClockConfig, faces) +
-               sizeof(ClockConfig::faces) +
+static_assert((offsetof(ClockConfig, familyNews) +
+               sizeof(ClockConfig::familyNews) +
                alignof(ClockConfig) - 1) /
                       alignof(ClockConfig) * alignof(ClockConfig) ==
                   sizeof(ClockConfig),

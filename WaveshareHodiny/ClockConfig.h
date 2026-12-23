@@ -222,11 +222,15 @@ constexpr uint8_t CLOCK_LIGHTNING_MAX_ALARM_MINUTES = 30;
 // face and the 24 h forecast ring around the dial. The schema 58 record stays
 // an exact prefix; the Retro LCD face is only picked through the appearance
 // style and the ring starts off, so an upgrade looks exactly as before.
-constexpr uint32_t CLOCK_CONFIG_SCHEMA_VERSION = 59;
+// Schema 60 appends the family news screen (Rodokmen: news from the family
+// tree sites, opened automatically when something new arrives) and its twelfth
+// entry in the screen order. The schema 59 record stays an exact prefix; the
+// screen starts disabled without an address and goes to the end of the order.
+constexpr uint32_t CLOCK_CONFIG_SCHEMA_VERSION = 60;
 
 // Obrazovky, které se dají poskládat do vlastního pořadí. Nastavení mezi ně
 // nepatří: v cyklu zůstává poslední, aby se z něj vždycky odcházelo stejně.
-constexpr size_t CLOCK_SCREEN_ORDER_COUNT = 11;
+constexpr size_t CLOCK_SCREEN_ORDER_COUNT = 12;
 
 // Kolik bajtů pořadí zabírá v konfiguraci. Schválně víc, než kolik je dnes
 // obrazovek: pole leží na konci schématu 37, takže dokud se do rezervy vejde
@@ -257,6 +261,7 @@ enum ClockOrderedScreen : uint8_t {
   CLOCK_SCREEN_SATELLITES = 8,
   CLOCK_SCREEN_TRAFFIC = 9,
   CLOCK_SCREEN_CONTROLS = 10,
+  CLOCK_SCREEN_FAMILY_NEWS = 11,
 };
 
 enum ClockLanguage : uint8_t {
@@ -1009,6 +1014,42 @@ struct ClockFacesConfig {
 static_assert(sizeof(ClockFacesConfig) == 36,
               "The clock faces block is part of the stored record.");
 
+// ---- Schéma 60: novinky z rodokmenu ----------------------------------------
+constexpr size_t CLOCK_FAMILY_NEWS_URL_LENGTH = 192;
+// Bit 0 = první strom serveru, bit 1 = druhý.
+constexpr uint8_t CLOCK_FAMILY_NEWS_ALL_TREES = 0x03;
+// Kdy se obrazovka sama otevře: brzy po příchodu novinky, nebo jednou denně.
+constexpr uint8_t CLOCK_FAMILY_NEWS_OPEN_SOON = 0;
+constexpr uint8_t CLOCK_FAMILY_NEWS_OPEN_DAILY = 1;
+constexpr uint8_t CLOCK_FAMILY_NEWS_MAX_INTERVAL_HOURS = 24;
+constexpr uint16_t CLOCK_FAMILY_NEWS_MIN_HOLD_SECONDS = 10;
+constexpr uint16_t CLOCK_FAMILY_NEWS_MAX_HOLD_SECONDS = 3600;
+
+struct alignas(4) ClockFamilyNewsConfig {
+  bool enabled = false;
+  bool automaticRotation = false;
+  uint16_t displaySeconds = 20;
+  // Adresa nese heslo stejně jako adresa dopravy.
+  char url[CLOCK_FAMILY_NEWS_URL_LENGTH] = "";
+  uint8_t trees = CLOCK_FAMILY_NEWS_ALL_TREES;
+  // Otevřít samo, když přijde něco nového; zavře se samo nebo tlačítkem OK.
+  bool autoOpen = true;
+  uint8_t openMode = CLOCK_FAMILY_NEWS_OPEN_SOON;
+  // Nejmenší odstup dvou otevření u OPEN_SOON; víc novinek otevře jednou.
+  uint8_t minIntervalHours = 3;
+  // Minuta dne u OPEN_DAILY.
+  uint16_t dailyMinute = 18 * 60;
+  uint16_t holdSeconds = 60;
+  bool quietAtNight = true;
+  // Zprávy, že se nic nenašlo, jen vypsat a kvůli nim neotevírat.
+  bool importantOnly = true;
+  uint8_t reserved[6] = {};
+};
+
+static_assert(sizeof(ClockFamilyNewsConfig) == 212,
+              "The family news block is part of the stored record.");
+// --- konec schématu 60 -------------------------------------------------------
+
 struct ClockConfig {
   uint32_t schemaVersion = CLOCK_CONFIG_SCHEMA_VERSION;
   char homeAssistantUrl[CLOCK_HA_URL_LENGTH] = "";
@@ -1184,6 +1225,8 @@ struct ClockConfig {
   ClockDisplayExtrasConfig displayExtras;
   // Schéma 59.
   ClockFacesConfig faces;
+  // Schéma 60.
+  ClockFamilyNewsConfig familyNews;
 };
 
 static_assert(offsetof(ClockConfig, language) == 2106 &&
@@ -1413,8 +1456,17 @@ constexpr size_t CLOCK_CONFIG_SCHEMA_58_SIZE = offsetof(ClockConfig, faces);
 
 static_assert(CLOCK_CONFIG_SCHEMA_58_SIZE % alignof(ClockConfig) == 0 &&
                   CLOCK_CONFIG_SCHEMA_58_SIZE + sizeof(ClockFacesConfig) ==
-                      sizeof(ClockConfig),
+                      offsetof(ClockConfig, familyNews),
               "Schema 59 must preserve the complete schema 58 prefix.");
+
+// Schéma 59 končilo ciferníky, bez výplně.
+constexpr size_t CLOCK_CONFIG_SCHEMA_59_SIZE =
+    offsetof(ClockConfig, familyNews);
+
+static_assert(CLOCK_CONFIG_SCHEMA_59_SIZE % alignof(ClockConfig) == 0 &&
+                  CLOCK_CONFIG_SCHEMA_59_SIZE + sizeof(ClockFamilyNewsConfig) ==
+                      sizeof(ClockConfig),
+              "Schema 60 must preserve the complete schema 59 prefix.");
 
 // Pořadí obrazovek jako jedno pole: pozice 0-7 leží ve screenOrder uprostřed
 // záznamu, 8-15 ve screenOrderTail na jeho konci.
@@ -1521,6 +1573,8 @@ bool clockConfigNightSkyAvailable(const ClockConfig &config);
 bool clockConfigTrafficAvailable(const ClockConfig &config);
 // Ovládání potřebuje zapnutou obrazovku, štítek a připojení k Home Assistantu.
 bool clockConfigControlsAvailable(const ClockConfig &config);
+// Zapnutá obrazovka Rodokmen s adresou a aspoň jedním stromem.
+bool clockConfigFamilyNewsAvailable(const ClockConfig &config);
 // Výstrahy potřebují zapnutí, adresu serveru a meteoradar, na kterém se ukážou.
 bool clockConfigWarningsAvailable(const ClockConfig &config);
 // Adresa nese jméno a heslo ("https://user:heslo@server/..."). Po http:// by
