@@ -17,7 +17,7 @@ int main() {
   // Čtyři hodinové úseky od 10:00 UTC. Stav 20 platí od rána, ve 11:30 se
   // změní na 21, ve 12:10 čidlo vypadne a ve 13:20 se vrátí s 22.
   const char *payload =
-      "[[{\"entity_id\":\"sensor.t\",\"state\":\"20.0\",\"last_changed\":\"2026-10-10T09:00:00+00:00\"},"
+      "[[{\"entity_id\":\"sensor.t\",\"state\":\"20.0\",\"attributes\":{},\"last_changed\":\"2026-10-10T09:00:00+00:00\"},"
       "{\"state\":\"21.5\",\"last_changed\":\"2026-10-10T11:30:00.5+00:00\"},"
       "{\"state\":\"unavailable\",\"last_changed\":\"2026-10-10T12:10:00+00:00\"},"
       "{\"state\":\"22\",\"last_changed\":\"2026-10-10T13:20:00Z\"}]]";

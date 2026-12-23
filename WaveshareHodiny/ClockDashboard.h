@@ -37,6 +37,12 @@ struct ClockValues {
   float slotBatteryPercent[CLOCK_VALUE_SLOT_COUNT] = {
       NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN,
       NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN, NAN};
+  // Bit = čidlo slotu je podle Home Assistantu odpojené; HA přitom drží jeho
+  // poslední hodnotu dál. Zvlášť podle zařízení entity slotu a podle zařízení
+  // entity baterie: denní min/max jsou šablony bez zařízení, jejich čidlo
+  // prozradí jen baterie (a ta se čte méně často).
+  uint32_t slotOfflineMask = 0;
+  uint32_t slotBatteryOfflineMask = 0;
   bool homeAssistantOnline = false;
   // HA odpovídá, ale aspoň čtvrtina entit hodin je "unavailable" nebo
   // "unknown" (typicky vypadlá integrace). Ikona HA pak svítí oranžově.

@@ -3887,6 +3887,24 @@ bool clearUnavailableHomeAssistantState(const ClockConfig &config,
   return true;
 }
 
+// Zapíše odpojené čidlo ke všem slotům, které entitu používají. Vrací true,
+// když je to entita baterie.
+bool markSensorOffline(const ClockConfig &config, const char *entityId,
+                       ClockValues &values) {
+  bool battery = false;
+  for (size_t index = 0; index < CLOCK_VALUE_SLOT_COUNT; ++index) {
+    const ClockValueSlotConfig &slot = clockConfigValueSlot(config, index);
+    if (!slot.enabled) continue;
+    if (strcmp(slot.entityId, entityId) == 0)
+      values.slotOfflineMask |= 1UL << index;
+    if (strcmp(clockConfigValueSlotBatteryEntityId(config, index), entityId) == 0) {
+      values.slotBatteryOfflineMask |= 1UL << index;
+      battery = true;
+    }
+  }
+  return battery;
+}
+
 bool applyHomeAssistantState(const ClockConfig &config, const String &entityId,
                              const String &state, ClockValues &values) {
   float number;
@@ -4285,6 +4303,7 @@ bool fetchHomeAssistantStates(NetworkClient &client, const ClockConfig &config,
     if (!slot.enabled || batteryEntityId[0] == '\0') {
       // Bez entity nesmí u slotu viset baterie z dřívějšího nastavení.
       values.slotBatteryPercent[index] = NAN;
+      values.slotBatteryOfflineMask &= ~(1UL << index);
       continue;
     }
     if (!includeBatteries) continue;
@@ -4306,6 +4325,7 @@ bool fetchHomeAssistantStates(NetworkClient &client, const ClockConfig &config,
   uint8_t configuredCount = 0;
   uint8_t successfulCount = 0;
   uint8_t unavailableCount = 0;
+  uint8_t offlineCount = 0;
   int lastStatus = 0;
 
   // Nejdřív všechny entity jedním dotazem na šablonu.
@@ -4316,6 +4336,8 @@ bool fetchHomeAssistantStates(NetworkClient &client, const ClockConfig &config,
                                    entities, lastStatus);
   const bool viaTemplate = templateResult == HomeAssistantTemplateResult::Ok;
   if (viaTemplate) {
+    values.slotOfflineMask = 0;
+    if (includeBatteries) values.slotBatteryOfflineMask = 0;
     // Stav může mít až 255 znaků (strop HA), časy slunce jsou krátké.
     static char state[256];
     static char sunrise[HA_TEMPLATE_ATTRIBUTE_MAX_CHARS + 1];
@@ -4337,6 +4359,17 @@ bool fetchHomeAssistantStates(NetworkClient &client, const ClockConfig &config,
         applied = applySunStateFields(config, String(state), String(sunrise),
                                       String(sunset), String(lastChanged),
                                       values);
+      } else if (entity.offline) {
+        // Hodnota odpojeného čidla se maže jako "unavailable"; stav baterie
+        // zůstává, ať je vidět proč.
+        if (!markSensorOffline(config, entityIds[index], values))
+          clearUnavailableHomeAssistantState(config, entityIds[index],
+                                             "unavailable", values);
+        else
+          applyHomeAssistantState(config, entityIds[index], String(state),
+                                  values);
+        ++offlineCount;
+        applied = true;
       } else if (clearUnavailableHomeAssistantState(config, entityIds[index],
                                                     String(state), values)) {
         ++unavailableCount;
@@ -4347,6 +4380,9 @@ bool fetchHomeAssistantStates(NetworkClient &client, const ClockConfig &config,
       if (applied) ++successfulCount;
     }
   } else if (templateResult == HomeAssistantTemplateResult::Failed) {
+    // Jednotlivé dotazy odpojení neprozradí; starý příznak by tu uvízl.
+    values.slotOfflineMask = 0;
+    values.slotBatteryOfflineMask = 0;
     // Šablona nejde (typicky token bez práv administrátora): po jedné jako
     // dřív.
     for (size_t index = 0; index < entityCount; ++index) {
@@ -4392,6 +4428,10 @@ bool fetchHomeAssistantStates(NetworkClient &client, const ClockConfig &config,
   if (unavailableCount > 0) {
     detail += F(", nedostupných ");
     detail += unavailableCount;
+  }
+  if (offlineCount > 0) {
+    detail += F(", odpojených ");
+    detail += offlineCount;
   }
   if (!apiResponded && lastStatus != 0) {
     detail += F(", poslední výsledek ");

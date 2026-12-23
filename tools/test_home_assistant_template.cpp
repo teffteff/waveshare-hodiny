@@ -107,6 +107,13 @@ int main() {
   assert(!entities[6].found);
   assert(entities[7].found && text(entities[7].state) == "unavailable");
 
+  // Odpojené čidlo: stav je poslední známý, třetí pole "off".
+  const char *offline = "[[1,\"3.2\",\"off\"],[7,\"10\"]]";
+  assert(haTemplateParseResponse(offline, strlen(offline), ids, count, entities));
+  assert(entities[1].offline && entities[3].offline && !entities[7].offline);
+  assert(text(entities[1].state) == "3.2");
+  assert(contains(request, "'connectivity'"));
+
   // Prázdné pole = HA nezná žádnou entitu; to je platná odpověď.
   assert(haTemplateParseResponse(" [] \n", 5, ids, count, entities));
   for (const HaTemplateEntity &entity : entities) assert(!entity.found);

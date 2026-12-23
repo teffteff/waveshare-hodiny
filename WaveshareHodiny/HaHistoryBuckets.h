@@ -50,7 +50,8 @@ class HaHistoryBuckets {
   // Rozebíraný objekt {...}; objekty bez atributů mají kolem 150 B.
   char object_[384];
   size_t objectLength_ = 0;
-  bool inObject_ = false;
+  // Hloubka závorek {}: první záznam nese "attributes":{} ještě před časem.
+  uint8_t depth_ = 0;
   bool overflow_ = false;
   bool inString_ = false;
   bool escape_ = false;

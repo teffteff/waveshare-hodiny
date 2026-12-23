@@ -35,6 +35,7 @@
 #include "DisplayNotification.h"
 #include "Lcd7Fonts.h"
 #include "ForecastFan.h"
+#include "HistoryChart.h"
 #include "ForecastFanRing.h"
 #include "RetroLcd.h"
 #include "MapCanvas.h"
@@ -7249,9 +7250,26 @@ ValueSlotPosition valueSlotPosition(size_t index) {
   return {VALUE_SLOT_COLUMN_X[index % 2], VALUE_SLOT_ROW_Y[index / 2]};
 }
 
+// Čidlo slotu mlčí: Home Assistant ho hlásí jako odpojené, nebo má baterii
+// na nule. HA dál drží poslední hodnotu, na hodinách patří pomlčky.
+bool slotSensorDead(size_t index) {
+  if (index >= CLOCK_VALUE_SLOT_COUNT) return false;
+  if (((currentValues.slotOfflineMask | currentValues.slotBatteryOfflineMask) >>
+       index) & 1UL)
+    return true;
+  const float battery = currentValues.slotBatteryPercent[index];
+  return !std::isnan(battery) && battery <= CLOCK_DEAD_BATTERY_PERCENT;
+}
+
 float valueSlotReading(size_t index) {
   const float slotValue = currentValues.slotValues[index];
   if (!std::isnan(slotValue)) return slotValue;
+  // Slot s vlastní entitou z Home Assistantu, která zrovna hodnotu nemá,
+  // nesmí ukázat cizí veličinu z původní pozice (CO2 místo teploty).
+  if (dashboardRuntimeConfig.dataSource != CLOCK_DATA_SOURCE_OPEN_METEO &&
+      index < CLOCK_VALUE_SLOT_COUNT &&
+      clockConfigValueSlot(dashboardRuntimeConfig, index).entityId[0] != '\0')
+    return NAN;
   // Sloty 0-3 zrcadlí původní pozice, takže ukazují hodnotu i v režimu
   // Open-Meteo, kde se nečte z Home Assistantu a slotValues zůstávají prázdné.
   switch (index) {
@@ -7418,7 +7436,7 @@ void updateValuesPage() {
     // Vybitá baterie: Home Assistant podrží poslední naměřenou hodnotu, ta by
     // tu visela jako živá. Pomlčky říkají, že čidlo mlčí.
     const bool batteryDead =
-        batteryLow && batteryPercent <= CLOCK_DEAD_BATTERY_PERCENT;
+        !openMeteo && slotSensorDead(slotIndex);
     const float reading = batteryDead ? NAN : valueSlotReading(slotIndex);
     char number[16];
     formatMetricValue(number, sizeof(number), reading, display.decimals);
@@ -7453,9 +7471,7 @@ float retroSlotReading(size_t index) {
   const bool openMeteo =
       dashboardRuntimeConfig.dataSource == CLOCK_DATA_SOURCE_OPEN_METEO;
   if (openMeteo && index % CLOCK_VALUE_PAGE_SLOT_COUNT > 3) return NAN;
-  const float battery = currentValues.slotBatteryPercent[index];
-  if (!openMeteo && !std::isnan(battery) && battery <= CLOCK_DEAD_BATTERY_PERCENT)
-    return NAN;
+  if (!openMeteo && slotSensorDead(index)) return NAN;
   return valueSlotReading(index);
 }
 

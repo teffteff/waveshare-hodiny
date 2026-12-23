@@ -26,7 +26,8 @@ constexpr size_t CLOCK_VALUE_SLOT_COUNT = 2 * CLOCK_VALUE_PAGE_SLOT_COUNT;
 // Pod touhle hodnotou baterie čidla se u názvu slotu HODNOT kreslí prázdná
 // baterie. Netatmo hlásí mrtvý modul jako 0 %, ale v posledních dnech před
 // tím klesá rychle, proto rezerva, ať je čas baterie vyměnit.
-constexpr uint8_t CLOCK_LOW_BATTERY_PERCENT = 10;
+// Modul Domeček 15. 12. 2026 umřel při 10 %, dva dny po poklesu pod 20 %.
+constexpr uint8_t CLOCK_LOW_BATTERY_PERCENT = 20;
 // Na této hodnotě a pod ní je čidlo mrtvé: Home Assistant drží poslední
 // naměřenou hodnotu dál, takže by hodiny ukazovaly zdánlivě živou teplotu.
 // Místo hodnoty se proto kreslí pomlčky, ikona baterie zůstává.

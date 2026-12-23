@@ -68,7 +68,7 @@ HaHistoryBuckets::HaHistoryBuckets(int64_t start, int64_t step, size_t count)
 void HaHistoryBuckets::feed(const char *data, size_t length) {
   for (size_t index = 0; index < length; ++index) {
     const char c = data[index];
-    if (inObject_) {
+    if (depth_ > 0) {
       if (objectLength_ + 1 < sizeof(object_))
         object_[objectLength_++] = c;
       else
@@ -85,14 +85,18 @@ void HaHistoryBuckets::feed(const char *data, size_t length) {
     }
     if (c == '"') {
       inString_ = true;
-    } else if (c == '{' && !inObject_) {
-      inObject_ = true;
+    } else if (c == '{' && depth_ > 0) {
+      ++depth_;
+    } else if (c == '{') {
+      depth_ = 1;
       overflow_ = false;
       object_[0] = '{';
       objectLength_ = 1;
-    } else if (c == '}' && inObject_) {
+    } else if (c == '}' && depth_ > 1) {
+      --depth_;
+    } else if (c == '}' && depth_ == 1) {
       object_[objectLength_] = '\0';
-      inObject_ = false;
+      depth_ = 0;
       if (!overflow_) parseObject();
     }
   }

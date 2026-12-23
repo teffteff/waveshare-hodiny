@@ -16,6 +16,10 @@
 //   [[0,"cloudy"],[1,"21.4"],[5,"above_horizon","2026-...","2026-...","2026-..."]]
 // Entita, kterou HA nezná, v odpovědi chybí - přesně jako dřív 404.
 // "unavailable" a "unknown" projdou jako stav, stejně jako z /api/states.
+// Entita, jejíž zařízení je odpojené, má navíc třetí pole: [3,"3.2","off"].
+// HA u odpojeného modulu (vybitá baterie Netatmo) drží poslední hodnotu a z
+// jejího stavu se to poznat nedá. Odpojené zařízení má aspoň jednu entitu
+// třídy connectivity a všechny jsou "off".
 //
 // /api/template vyžaduje token administrátora (APITemplateView.post má
 // @require_admin, jinak 401). Firmware proto při neúspěchu přechází na
@@ -54,6 +58,8 @@ size_t haTemplateBuildRequest(const char *const *entityIds, size_t count,
 
 struct HaTemplateEntity {
   bool found = false;
+  // Zařízení entity je odpojené, stav je jen poslední známý.
+  bool offline = false;
   JsonValue state;
   // Jen u entity slunce, jinak neplatné.
   JsonValue lastChanged;

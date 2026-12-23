@@ -1037,8 +1037,7 @@ void applyStagedHistory() {
 }
 
 float slotReadingForHistory(size_t slotIndex) {
-  const float battery = currentValues.slotBatteryPercent[slotIndex];
-  if (!std::isnan(battery) && battery <= CLOCK_DEAD_BATTERY_PERCENT) return NAN;
+  if (slotSensorDead(slotIndex)) return NAN;
   return valueSlotReading(slotIndex);
 }
 
@@ -1089,6 +1088,20 @@ float historyAt(size_t slot, size_t age) {
 void fillHistoryDemo() {
   if (history == nullptr) return;
   for (size_t slot = 0; slot < CLOCK_VALUE_SLOT_COUNT; ++slot) {
+    const ClockValueSlotConfig &config =
+        clockConfigValueSlot(dashboardRuntimeConfig, slot);
+    if (historyChartKind(config.entityId, valueSlotDisplay(slot, config).suffix) ==
+        HistoryChartKind::Rain) {
+      // Dva deště a vynulování součtu mezi nimi.
+      float total = 0.0f;
+      for (size_t i = 0; i < HISTORY_POINTS; ++i) {
+        if (i == 56) total = 0.0f;
+        if (i >= 14 && i < 34) total += 0.1f * ((i * 7) % 9);
+        if (i >= 70 && i < 82) total += 0.1f * ((i * 5) % 6);
+        history->values[slot][i] = total;
+      }
+      continue;
+    }
     const float now = slotReadingForHistory(slot);
     const float base = std::isnan(now) ? 10.0f : now;
     const float swing = std::fabs(base) * 0.15f + 1.0f;
@@ -1100,9 +1113,48 @@ void fillHistoryDemo() {
   }
   history->head = 0;
   history->count = HISTORY_POINTS;
+  // Nic z toho není naměřené, HISTORYRELOAD to smí celé přepsat.
+  history->measured = 0;
   ++history->version;
 }
 #endif
+
+// Čas nejnovějšího vzorku (Unix sekundy).
+int64_t historyNewestEpoch() {
+  return static_cast<int64_t>(time(nullptr)) -
+         static_cast<int64_t>((millis() - lastHistorySampleAt) / 1000);
+}
+
+// Pro každý vzorek (podle stáří), jestli bylo Slunce pod obzorem. Počítá se
+// jen jednou za vzorek a pro všechny dlaždice společně.
+const uint8_t *historyNight() {
+  static uint8_t night[HISTORY_POINTS];
+  static int64_t computedFor = 0;
+  static float latitude = NAN;
+  static float longitude = NAN;
+  const int64_t newest = historyNewestEpoch();
+  const int64_t moved = newest - computedFor;
+  if (moved > 60 || moved < -60 ||
+      latitude != dashboardRuntimeConfig.openMeteoLatitude ||
+      longitude != dashboardRuntimeConfig.openMeteoLongitude) {
+    computedFor = newest;
+    latitude = dashboardRuntimeConfig.openMeteoLatitude;
+    longitude = dashboardRuntimeConfig.openMeteoLongitude;
+    for (size_t age = 0; age < HISTORY_POINTS; ++age)
+      night[age] = astronomyHorizonMarginDeg(
+                       AstronomyBody::Sun,
+                       newest - static_cast<int64_t>(age) * (HISTORY_INTERVAL_MS / 1000),
+                       latitude, longitude) < 0.0;
+  }
+  return night;
+}
+
+constexpr uint8_t POINT_NIGHT = 1;  // vzorek nebo sloupec v noci: tlumeně
+constexpr uint8_t POINT_GAP = 2;    // před vzorkem chybí data: nespojovat
+constexpr uint8_t POINT_DRY = 4;    // hodina bez deště
+// Netatmo se po obnovení spojení s HA na 20 minut ztratí; takový výpadek
+// (nejvýš hodina) se přemostí.
+constexpr size_t HISTORY_BRIDGED_SAMPLES = 4;
 
 struct Tile {
   lv_obj_t *box;
@@ -1112,7 +1164,11 @@ struct Tile {
   lv_obj_t *battery;
   lv_obj_t *range;
   // Průběh za 24 h v souřadnicích dlaždice; kreslí ho drawTileHistory.
+  // U srážek je každá dvojice bodů jeden sloupec (levý dolní a pravý horní
+  // roh).
   lv_point_t points[HISTORY_POINTS];
+  uint8_t pointFlags[HISTORY_POINTS];
+  HistoryChartKind graphKind;
   uint16_t pointCount;
   lv_coord_t graphBottom;
   lv_color_t graphColor;
@@ -1178,19 +1234,44 @@ void drawTileHistory(lv_event_t *event) {
   stroke.opa = tile.night ? LV_OPA_50 : LV_OPA_70;
   stroke.round_start = 1;
   stroke.round_end = 1;
+  const lv_opa_t dayFill = fill.bg_opa;
+  const lv_opa_t dayStroke = stroke.opa;
+  if (tile.graphKind == HistoryChartKind::Rain) {
+    for (uint16_t index = 0; index + 1 < tile.pointCount; index += 2) {
+      const uint8_t flags = tile.pointFlags[index];
+      fill.bg_opa = (flags & POINT_NIGHT) != 0 ? dayStroke * 2 / 5 : dayStroke;
+      if ((flags & POINT_DRY) != 0) fill.bg_opa /= 2;
+      const lv_area_t bar = {
+          static_cast<lv_coord_t>(area.x1 + tile.points[index].x),
+          static_cast<lv_coord_t>(area.y1 + tile.points[index + 1].y),
+          static_cast<lv_coord_t>(area.x1 + tile.points[index + 1].x),
+          static_cast<lv_coord_t>(area.y1 + tile.points[index].y)};
+      lv_draw_rect(ctx, &fill, &bar);
+    }
+    return;
+  }
   const lv_coord_t bottom = area.y1 + tile.graphBottom;
   for (uint16_t index = 1; index < tile.pointCount; ++index) {
+    if ((tile.pointFlags[index] & POINT_GAP) != 0) continue;
+    const bool night = (tile.pointFlags[index] & POINT_NIGHT) != 0;
+    fill.bg_opa = night ? dayFill * 2 / 5 : dayFill;
     const lv_point_t a = {static_cast<lv_coord_t>(area.x1 + tile.points[index - 1].x),
                           static_cast<lv_coord_t>(area.y1 + tile.points[index - 1].y)};
     const lv_point_t b = {static_cast<lv_coord_t>(area.x1 + tile.points[index].x),
                           static_cast<lv_coord_t>(area.y1 + tile.points[index].y)};
-    // O pixel přes sousední úsek: vyhlazené hrany by jinak mezi úseky
-    // nechaly tenké svislé škvíry.
-    const lv_coord_t right = static_cast<lv_coord_t>(b.x + 1);
-    const lv_point_t quad[4] = {a, {right, b.y}, {right, bottom}, {a.x, bottom}};
-    lv_draw_polygon(ctx, &fill, quad, 4);
+    // Po sloupcích širokých pixel: sousední úseky se nepřekrývají ani mezi
+    // sebou nenechají škvíru, takže ve výplni nejsou svislé pruhy.
+    const lv_coord_t end = index + 1 == tile.pointCount ? b.x : b.x - 1;
+    for (lv_coord_t x = a.x; x <= end; ++x) {
+      const lv_coord_t y = b.x == a.x ? b.y : a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x);
+      const lv_area_t column = {x, y, x, bottom};
+      lv_draw_rect(ctx, &fill, &column);
+    }
   }
   for (uint16_t index = 1; index < tile.pointCount; ++index) {
+    if ((tile.pointFlags[index] & POINT_GAP) != 0) continue;
+    const bool night = (tile.pointFlags[index] & POINT_NIGHT) != 0;
+    stroke.opa = night ? dayStroke / 2 : dayStroke;
     const lv_point_t a = {static_cast<lv_coord_t>(area.x1 + tile.points[index - 1].x),
                           static_cast<lv_coord_t>(area.y1 + tile.points[index - 1].y)};
     const lv_point_t b = {static_cast<lv_coord_t>(area.x1 + tile.points[index].x),
@@ -1218,6 +1299,7 @@ void createValues(lv_obj_t *screen) {
     lv_label_set_text(tile.battery, LV_SYMBOL_BATTERY_EMPTY);
     tile.range = label(tile.box, &lcd7_text15, 0, 10);
     tile.pointCount = 0;
+    tile.graphKind = HistoryChartKind::Line;
     lv_obj_add_event_cb(tile.box, drawTileHistory, LV_EVENT_DRAW_MAIN_END, &tile);
     tile.drawnVersion = UINT32_MAX;
   }
@@ -1309,12 +1391,59 @@ void placeTile(Tile &tile, size_t position, size_t count) {
   setPosition(tile.box, x, y);
 }
 
+// Sloupce srážek po celých hodinách na stejné ose 24 h jako průběhy. Osa má
+// aspoň 1 mm za hodinu, aby mrholení nevypadalo jako liják. Hodina bez deště
+// je tenká linka u dna, ať je vidět, že data jsou.
+uint16_t layoutRainBars(Tile &tile, size_t slotIndex, size_t count,
+                        lv_coord_t graphTop, lv_coord_t width) {
+  static float samples[HISTORY_POINTS];
+  for (size_t age = 0; age < count; ++age)
+    samples[count - 1 - age] = historyAt(slotIndex, age);
+  constexpr int64_t STEP = HISTORY_INTERVAL_MS / 1000;
+  constexpr int64_t SPAN = static_cast<int64_t>(HISTORY_POINTS - 1) * STEP;
+  const int64_t newest = historyNewestEpoch();
+  HistoryRainHour hours[HISTORY_RAIN_MAX_HOURS];
+  const size_t hourCount = historyRainHours(samples, count, newest, STEP, hours);
+  float top = 1.0f;
+  for (size_t index = 0; index < hourCount; ++index)
+    top = std::max(top, hours[index].amount);
+  const uint8_t *night = historyNight();
+  const int64_t oldest = newest - SPAN;
+  const lv_coord_t height = tile.graphBottom - graphTop;
+  uint16_t points = 0;
+  for (size_t index = 0; index < hourCount; ++index) {
+    const int64_t from = std::max<int64_t>(hours[index].start, oldest);
+    const int64_t to = std::min<int64_t>(hours[index].start + 3600, newest);
+    const lv_coord_t left = TILE_PAD + (from - oldest) * (width - 1) / SPAN;
+    const lv_coord_t right = TILE_PAD + (to - oldest) * (width - 1) / SPAN - 2;
+    if (right < left) continue;
+    const bool wet = hours[index].amount > 0.005f;
+    const lv_coord_t bar = wet ? std::max<lv_coord_t>(
+                                     4, hours[index].amount / top * height)
+                               : 1;
+    const size_t age = std::min<size_t>((newest - (from + to) / 2) / STEP,
+                                        HISTORY_POINTS - 1);
+    tile.pointFlags[points] = (night[age] ? POINT_NIGHT : 0) | (wet ? 0 : POINT_DRY);
+    tile.points[points] = {left, tile.graphBottom};
+    tile.points[points + 1] = {right, static_cast<lv_coord_t>(tile.graphBottom - bar)};
+    points += 2;
+  }
+  return points;
+}
+
 // Rozsah za 24 h vpravo nahoře a průběh přes spodní část dlaždice. Osa x je
-// vždy celých 24 h, nejnovější vzorek vpravo; mezery bez hodnoty se přeskočí.
+// vždy celých 24 h, nejnovější vzorek vpravo. Krátký výpadek se přemostí,
+// delší nechá v průběhu mezeru.
 void showHistory(Tile &tile, size_t slotIndex, const ValueSlotDisplay &display,
                  lv_color_t color, const Palette &p, lv_coord_t tileWidth,
-                 lv_coord_t tileHeight, bool batteryShown) {
-  const size_t count = history == nullptr ? 0 : history->count;
+                 lv_coord_t tileHeight, bool batteryShown, bool sensorDead,
+                 HistoryChartKind kind) {
+  // Odpojené čidlo: HA vydá i historii s poslední hodnotou protaženou až do
+  // teď, graf by vypadal živě.
+  const size_t count = history == nullptr || sensorDead ||
+                               kind == HistoryChartKind::None
+                           ? 0
+                           : history->count;
   float low = NAN;
   float high = NAN;
   size_t valid = 0;
@@ -1330,7 +1459,9 @@ void showHistory(Tile &tile, size_t slotIndex, const ValueSlotDisplay &display,
   // graf dál ukazuje posledních 24 h.
   const float dayLow = history == nullptr ? NAN : history->dayLow[slotIndex];
   const float dayHigh = history == nullptr ? NAN : history->dayHigh[slotIndex];
+  // Denní součet a denní rekord rozsah nemají, řekne je samo číslo.
   const bool rangeShown = history != nullptr && history->dayKey != 0 &&
+                          !sensorDead && kind == HistoryChartKind::Line &&
                           !std::isnan(dayLow) && !std::isnan(dayHigh);
   setVisible(tile.range, rangeShown);
   lv_coord_t titleWidth = tileWidth - 2 * TILE_PAD - 24;
@@ -1354,7 +1485,12 @@ void showHistory(Tile &tile, size_t slotIndex, const ValueSlotDisplay &display,
                             tile.night != p.night;
   tile.graphColor = color;
   tile.night = p.night;
+  if (tile.graphKind != kind) {
+    tile.graphKind = kind;
+    tile.drawnVersion = UINT32_MAX;
+  }
   if (!visible) {
+    tile.drawnVersion = UINT32_MAX;
     if (tile.pointCount != 0) {
       tile.pointCount = 0;
       lv_obj_invalidate(tile.box);
@@ -1376,8 +1512,23 @@ void showHistory(Tile &tile, size_t slotIndex, const ValueSlotDisplay &display,
   const lv_coord_t graphHeight = tileHeight - 8 - graphTop;
   tile.graphBottom = tileHeight - 4;
   const lv_coord_t width = tileWidth - 2 * TILE_PAD;
-  const float span = high - low > 1e-6f ? high - low : 1.0f;
   uint16_t points = 0;
+  if (kind == HistoryChartKind::Rain) {
+    points = layoutRainBars(tile, slotIndex, count, graphTop, width);
+    tile.pointCount = points;
+    lv_obj_invalidate(tile.box);
+    return;
+  }
+  // Malá změna nesmí vypadat jako velká: osa má nejmenší rozsah kolem středu.
+  const float minimumSpan = historyChartMinimumSpan(display.suffix);
+  if (high - low < minimumSpan) {
+    const float middle = (high + low) / 2;
+    low = middle - minimumSpan / 2;
+    high = middle + minimumSpan / 2;
+  }
+  const float span = high - low > 1e-6f ? high - low : 1.0f;
+  const uint8_t *night = historyNight();
+  size_t previousAge = count;
   for (size_t age = count; age-- > 0;) {
     const float value = historyAt(slotIndex, age);
     if (std::isnan(value)) continue;
@@ -1387,6 +1538,10 @@ void showHistory(Tile &tile, size_t slotIndex, const ValueSlotDisplay &display,
     const lv_coord_t y = static_cast<lv_coord_t>(
         graphTop + (high - low > 1e-6f ? (high - value) / span * graphHeight
                                        : graphHeight / 2));
+    uint8_t flags = night[age] ? POINT_NIGHT : 0;
+    if (points > 0 && previousAge - age > HISTORY_BRIDGED_SAMPLES) flags |= POINT_GAP;
+    previousAge = age;
+    tile.pointFlags[points] = flags;
     tile.points[points++] = {x, y};
   }
   tile.pointCount = points;
@@ -1425,7 +1580,7 @@ void syncValues(const Palette &p) {
     const bool batteryLow = !openMeteo && !std::isnan(batteryPercent) &&
                             batteryPercent < CLOCK_LOW_BATTERY_PERCENT;
     const bool batteryDead =
-        batteryLow && batteryPercent <= CLOCK_DEAD_BATTERY_PERCENT;
+        !openMeteo && slotSensorDead(slotIndex);
     const float reading = batteryDead ? NAN : valueSlotReading(slotIndex);
 
     char suffix[CLOCK_METRIC_SUFFIX_LENGTH];
@@ -1455,7 +1610,8 @@ void syncValues(const Palette &p) {
     setPosition(tile.value, TILE_PAD, titleBottom - 8 + std::max<lv_coord_t>(0, free / 2));
     const lv_color_t color = scaled(p, reading, *display.colorScale);
     showHistory(tile, slotIndex, display, color, p, tileWidth, tileHeight,
-                batteryLow);
+                batteryLow, batteryDead,
+                historyChartKind(slot.entityId, display.suffix));
     setColor(tile.value, color);
     setColor(tile.unit, color);
     setColor(tile.title, p.muted);

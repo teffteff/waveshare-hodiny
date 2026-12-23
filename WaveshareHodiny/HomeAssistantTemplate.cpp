@@ -139,7 +139,13 @@ size_t haTemplateBuildRequest(const char *const *entityIds, size_t count,
   writer.put(limit);
   writer.put(
       "]] | to_json }}"
-      "{% else %}{{ [k, s.state] | to_json }}{% endif %}"
+      "{% else %}"
+      "{% set c = device_entities(device_id(s.entity_id) or '') "
+      "| select('is_state_attr', 'device_class', 'connectivity') "
+      "| map('states') | list %}"
+      "{{ ([k, s.state] + (['off'] if c and "
+      "c | reject('eq', 'off') | list | count == 0 else [])) | to_json }}"
+      "{% endif %}"
       "{% endfor %}]\"}");
   if (writer.overflow) {
     out[0] = '\0';
@@ -185,7 +191,7 @@ bool haTemplateParseResponse(const char *body, size_t length,
       ++fieldCount;
     }
     size_t key = 0;
-    if ((fieldCount != 2 && fieldCount != 5) || !readKey(fields[0], key))
+    if ((fieldCount != 2 && fieldCount != 3 && fieldCount != 5) || !readKey(fields[0], key))
       return false;
     if (key >= count || haTemplateKey(entityIds, count, key) !=
                             static_cast<int>(key))
@@ -196,6 +202,12 @@ bool haTemplateParseResponse(const char *body, size_t length,
     HaTemplateEntity entity;
     entity.found = true;
     entity.state = fields[1];
+    if (fieldCount == 3) {
+      if (fields[2].contentEnd() - fields[2].contentBegin() != 3 ||
+          memcmp(fields[2].contentBegin(), "off", 3) != 0)
+        return false;
+      entity.offline = true;
+    }
     if (fieldCount == 5) {
       entity.lastChanged = fields[2];
       entity.nextRising = fields[3];
